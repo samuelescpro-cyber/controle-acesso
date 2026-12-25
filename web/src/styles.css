@@ -44,25 +44,32 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: .88em; backgro
 .acoes.coluna { flex-direction: column; align-items: stretch; }
 .tela-cheia { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
 
-/* ---------- Barra superior ---------- */
-.barra { background: var(--grafite); color: #c9d0cc; border-bottom: 4px solid var(--sinal); }
-.barra-dentro {
-  max-width: var(--larga); margin: 0 auto; padding: 0 24px; height: 56px;
-  display: flex; align-items: center; gap: 32px;
+/* ---------- Barra lateral ---------- */
+.app { display: flex; min-height: 100vh; }
+.lateral {
+  width: 224px; flex-shrink: 0; position: sticky; top: 0; height: 100vh;
+  background: var(--grafite); color: #c9d0cc; border-right: 4px solid var(--sinal);
+  display: flex; flex-direction: column; padding: 22px 0 18px;
 }
-.marca { display: flex; align-items: center; gap: 9px; color: #fff; font-weight: 700; font-stretch: 85%; font-size: 1.05rem; white-space: nowrap; }
-.barra nav { display: flex; gap: 4px; flex: 1; height: 100%; }
-.barra nav a {
-  display: flex; align-items: center; padding: 0 12px; text-decoration: none; height: 100%;
-  border-bottom: 3px solid transparent; margin-bottom: -4px; color: inherit; white-space: nowrap;
+.marca {
+  display: flex; align-items: center; gap: 10px; color: #fff; font-weight: 700; font-stretch: 85%;
+  font-size: 1.1rem; padding: 0 20px 22px; margin-bottom: 10px; border-bottom: 1px solid #36403d;
 }
-.barra nav a:hover { color: #fff; }
-.barra nav a.active { color: #fff; border-bottom-color: #fff; }
-.usuario { display: flex; gap: 14px; align-items: center; font-size: .9rem; white-space: nowrap; }
-.usuario span { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.lateral nav { display: flex; flex-direction: column; flex: 1; }
+.lateral nav a {
+  display: block; padding: 10px 20px; text-decoration: none; color: inherit;
+  border-left: 4px solid transparent;
+}
+.lateral nav a:hover { color: #fff; background: #262e2b; }
+.lateral nav a.active { color: #fff; font-weight: 700; border-left-color: var(--sinal); background: #2a3330; }
+.usuario {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  padding: 14px 20px 0; border-top: 1px solid #36403d; font-size: .9rem;
+}
+.usuario span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .usuario .btn-link { color: var(--sinal); }
 
-.conteudo { max-width: var(--larga); margin: 0 auto; padding: 30px 24px 56px; }
+.conteudo { flex: 1; min-width: 0; max-width: calc(var(--larga) + 48px); padding: 30px 32px 56px; }
 .topo { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
 .data-hoje { color: var(--lapis); margin-top: 4px; }
 .data-hoje::first-letter { text-transform: uppercase; }
@@ -257,14 +264,19 @@ label.check input { width: 17px; height: 17px; accent-color: var(--grafite); }
 /* ---------- Telas menores ---------- */
 @media (max-width: 900px) {
   .painel-grade { grid-template-columns: 1fr; }
-  .barra-dentro { gap: 14px; }
-  .marca { font-size: 0; gap: 0; }
+  .app { flex-direction: column; }
+  .lateral {
+    width: auto; height: auto; position: static; flex-direction: row; flex-wrap: wrap; align-items: center;
+    padding: 10px 14px 0; border-right: 0; border-bottom: 4px solid var(--sinal);
+  }
+  .marca { border: 0; padding: 0; margin: 0 auto 0 0; }
+  .usuario { border: 0; padding: 0; }
+  .lateral nav { order: 3; width: 100%; flex: none; flex-direction: row; overflow-x: auto; margin-top: 8px; }
+  .lateral nav a { border-left: 0; border-bottom: 3px solid transparent; padding: 10px 12px; white-space: nowrap; }
+  .lateral nav a.active { border-bottom-color: var(--sinal); background: none; }
+  .conteudo { padding: 20px 14px 40px; }
 }
 @media (max-width: 680px) {
-  .barra-dentro { height: auto; flex-wrap: wrap; padding: 10px 14px 0; }
-  .barra nav { order: 3; width: 100%; flex: none; overflow-x: auto; height: 42px; }
-  .usuario { margin-left: auto; }
-  .conteudo { padding: 20px 14px 40px; }
   h1 { font-size: 1.7rem; }
   .resumo { font-size: 1.05rem; }
   .form-pessoa, .campos { grid-template-columns: 1fr; }
