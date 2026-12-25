@@ -18,9 +18,9 @@ export function Login() {
 
   return (
     <div className="tela-cheia login-fundo">
-      <form className="cartao login-cartao" onSubmit={entrar}>
-        <img src="/icone.svg" alt="" width={48} height={48} />
-        <h1>Controle de Acesso</h1>
+      <form className="login-cartao" onSubmit={entrar}>
+        <img src="/icone.svg" alt="" width={36} height={36} />
+        <h1>Controle de acesso</h1>
         <p className="sutil">Entre com seu usuário do painel</p>
         <label>E-mail
           <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus autoComplete="email" />

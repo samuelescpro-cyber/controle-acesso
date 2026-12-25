@@ -64,7 +64,7 @@ export function Avatar({ caminho, nome, tamanho = 40 }: { caminho: string | null
     });
     return () => { vivo = false; };
   }, [caminho]);
-  const estilo = { width: tamanho, height: tamanho, fontSize: tamanho * 0.38 };
+  const estilo = { width: tamanho, height: Math.round(tamanho * 1.25), fontSize: tamanho * 0.36 };
   return url
     ? <img className="avatar" src={url} alt={nome} style={estilo} />
     : <span className="avatar avatar-vazio" style={estilo}>{iniciais(nome)}</span>;

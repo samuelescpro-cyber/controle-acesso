@@ -38,8 +38,8 @@ function resumoSync(p: Pessoa, portas: string[], sync: Map<string, Sincronizacao
     return s?.estado === "ok" && s.atualizado_em >= p.atualizado_em;
   }).length;
   return ok === alvo.length
-    ? { texto: `${ok}/${alvo.length} portas`, classe: "selo-ok" }
-    : { texto: `Enviando ${ok}/${alvo.length}`, classe: "selo-info" };
+    ? { texto: alvo.length === 1 ? "Gravado" : `Gravado em ${ok} de ${alvo.length}`, classe: "selo-ok" }
+    : { texto: `Enviando (${ok} de ${alvo.length})`, classe: "selo-info" };
 }
 
 export function Funcionarios() {
@@ -99,7 +99,10 @@ export function Funcionarios() {
   return (
     <>
       <div className="topo">
-        <h1>Funcionários <span className="sutil">· {pessoas.filter((p) => p.ativo).length} ativos</span></h1>
+        <div>
+        <h1>Funcionários</h1>
+          <p className="data-hoje">{pessoas.filter((p) => p.ativo).length} ativos, {pessoas.length} no total</p>
+        </div>
         <button className="btn btn-primario" onClick={() => setEditando("nova")}>Novo funcionário</button>
       </div>
       <div className="filtros">
@@ -115,19 +118,19 @@ export function Funcionarios() {
         </label>
       </div>
 
-      <section className="cartao">
+      <section className="folha">
         {carregando ? <Carregando /> : !visiveis.length ? (
           <Vazio>{pessoas.length ? "Ninguém encontrado com esse filtro." : "Cadastre o primeiro funcionário."}</Vazio>
         ) : (
           <div className="tabela-envolve">
-            <table className="tabela clicavel">
-              <thead><tr><th></th><th>Nome</th><th>ID</th><th>Setor</th><th>Validade</th><th>Aparelhos</th></tr></thead>
+            <table className="livro clicavel">
+              <thead><tr><th></th><th>Nome</th><th>ID</th><th>Setor</th><th>Acesso até</th><th>Nos aparelhos</th></tr></thead>
               <tbody>
                 {visiveis.map((p) => {
                   const r = resumoSync(p, portasDe.get(p.id) ?? [], sync, dispositivos);
                   return (
                     <tr key={p.id} onClick={() => setEditando(p)}>
-                      <td className="col-avatar"><Avatar caminho={p.foto_path} nome={p.nome} /></td>
+                      <td className="col-avatar"><Avatar caminho={p.foto_path} nome={p.nome} tamanho={34} /></td>
                       <td><b>{p.nome}</b></td>
                       <td className="num">{p.codigo}</td>
                       <td>{p.setor || "—"}</td>
@@ -252,7 +255,7 @@ function FormPessoa({ pessoa, locais, dispositivos, portasAtuais, sync, aoFechar
     : <Avatar caminho={pessoa?.foto_path ?? null} nome={nome || "?"} tamanho={132} />;
 
   return (
-    <Modal titulo={pessoa ? `Editar · ID ${pessoa.codigo}` : "Novo funcionário"} aoFechar={aoFechar} largo>
+    <Modal titulo={pessoa ? `Funcionário ${pessoa.codigo}` : "Novo funcionário"} aoFechar={aoFechar} largo>
       {camera ? <Camera aoCapturar={usarFoto} aoCancelar={() => setCamera(false)} /> : (
         <form onSubmit={salvar} className="form form-pessoa">
           <div className="foto-bloco">

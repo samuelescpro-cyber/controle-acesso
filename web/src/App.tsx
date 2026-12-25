@@ -30,7 +30,7 @@ export default function App() {
   if (!configurado) {
     return (
       <div className="tela-cheia">
-        <div className="cartao login-cartao">
+        <div className="login-cartao">
           <h1>Falta configurar</h1>
           <p>Crie o arquivo <code>.env</code> com <code>VITE_SUPABASE_URL</code> e{" "}
             <code>VITE_SUPABASE_ANON_KEY</code> (veja o <code>.env.example</code>). Na Vercel,

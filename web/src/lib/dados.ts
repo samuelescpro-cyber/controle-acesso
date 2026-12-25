@@ -57,5 +57,5 @@ export function nomePorta(dispositivos: Dispositivo[], locais: Local[], id: stri
   const d = dispositivos.find((x) => x.id === id);
   if (!d) return "Porta removida";
   const l = locais.find((x) => x.id === d.local_id);
-  return l && locais.length > 1 ? `${d.nome} · ${l.nome}` : d.nome;
+  return l && locais.length > 1 ? `${d.nome} (${l.nome})` : d.nome;
 }

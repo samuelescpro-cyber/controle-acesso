@@ -92,7 +92,7 @@ export function Acessos() {
   return (
     <>
       <div className="topo">
-        <h1>Acessos</h1>
+        <h1>Livro de acessos</h1>
         <button className="btn" onClick={exportar} disabled={!eventos.length}>Exportar planilha</button>
       </div>
       <div className="filtros">
@@ -113,11 +113,11 @@ export function Acessos() {
         </label>
         <label className="cresce">Pessoa<input placeholder="Nome ou ID" value={filtro.busca} onChange={muda("busca")} /></label>
       </div>
-      <section className="cartao">
+      <section className="folha">
         {carregando ? <Carregando /> : (
           <>
             <ListaEventos eventos={eventos} dispositivos={dispositivos} locais={locais} novos={novos}
-              vazio="Nenhum acesso nesse período." />
+              vazio="Nenhuma passagem nesse período. Ajuste as datas ou os filtros acima." />
             {temMais && <div className="centro"><button className="btn" onClick={carregarMais}>Carregar mais</button></div>}
           </>
         )}

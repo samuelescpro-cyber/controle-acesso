@@ -81,7 +81,7 @@ export function Portas() {
         return (
           <section key={l.id} className="grupo">
             <div className="grupo-topo">
-              <h2>{l.nome} <span className="sutil">· {doLocal.length} porta(s)</span></h2>
+              <h2>{l.nome} <span className="sutil">({doLocal.length === 1 ? "1 porta" : `${doLocal.length} portas`})</span></h2>
               <div className="acoes">
                 <button className="btn-link" onClick={() => setEdicao({ localId: l.id })}>+ Porta</button>
                 <button className="btn-link perigo" onClick={() => excluirLocal(l)}>Excluir local</button>
@@ -121,7 +121,7 @@ export function Portas() {
       {abrindo && (
         <Modal titulo="Abrir porta" aoFechar={() => setAbrindo(null)}>
           <p>Destravar <b>{abrindo.nome}</b> agora? A ação fica registrada no seu nome.</p>
-          {!estaOnline(abrindo) && <p className="erro-texto">Esta porta aparece offline. O comando pode não chegar.</p>}
+          {!estaOnline(abrindo) && <p className="erro-texto">Esta porta não está respondendo agora. O comando pode não chegar até ela.</p>}
           <div className="acoes fim">
             <button className="btn" onClick={() => setAbrindo(null)}>Cancelar</button>
             <button className="btn btn-primario" onClick={() => abrirPorta(abrindo)}>Abrir porta</button>
@@ -139,22 +139,22 @@ function CartaoPorta({ d, comando, aoAbrir, aoEditar }: {
   const online = estaOnline(d);
   const aguardando = comando?.status === "pendente" && Date.now() - new Date(comando.criado_em).getTime() < 25_000;
   return (
-    <div className={"cartao porta" + (d.ativo ? "" : " inativa")}>
+    <div className={"porta" + (d.ativo ? "" : " inativa")}>
       <div className="porta-topo">
-        <span className={"ponto " + (online ? "ponto-on" : "ponto-off")} />
+        <span className={"estado " + (!d.ativo ? "estado-pausa" : online ? "estado-on" : "estado-off")} aria-hidden />
         <h3>{d.nome}</h3>
         <button className="btn-link" onClick={aoEditar}>Editar</button>
       </div>
       <dl>
-        <dt>Status</dt><dd>{!d.ativo ? "Desativada" : online ? "Online" : "Offline"}</dd>
+        <dt>Situação</dt><dd>{!d.ativo ? "Pausada" : online ? "Respondendo" : "Sem resposta"}</dd>
         <dt>IP</dt><dd>{d.ip || "—"}</dd>
         <dt>Último contato</dt><dd>{tempoDesde(d.ultimo_contato)}</dd>
         {d.firmware && <><dt>Firmware</dt><dd className="pequeno">{d.firmware}</dd></>}
-        <dt>ID p/ o agente</dt>
+        <dt>ID do agente</dt>
         <dd>
           <button className="codigo" title="Copiar" onClick={() => {
             navigator.clipboard.writeText(d.id).then(() => avisar("ID copiado."));
-          }}>{d.id.slice(0, 8)}… ⧉</button>
+          }}>{d.id.slice(0, 8)}… copiar</button>
         </dd>
       </dl>
       <button className="btn btn-primario btn-bloco" onClick={aoAbrir} disabled={!d.ativo || aguardando}>
