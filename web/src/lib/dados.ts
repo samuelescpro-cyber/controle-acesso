@@ -2,6 +2,17 @@ import { useCallback, useEffect, useState } from "react";
 import { supabase } from "./supabase";
 import type { Dispositivo, Evento, Local } from "./tipos";
 
+/** O Supabase devolve no máximo 1.000 linhas por vez; isto busca tudo em partes. */
+export async function buscarTodos<T>(tabela: string, colunas = "*"): Promise<T[]> {
+  const tudo: T[] = [];
+  for (let de = 0; ; de += 1000) {
+    const { data, error } = await supabase.from(tabela).select(colunas).range(de, de + 999);
+    if (error) throw error;
+    tudo.push(...((data ?? []) as T[]));
+    if (!data || data.length < 1000) return tudo;
+  }
+}
+
 /** Locais e aparelhos, atualizados em tempo real quando o agente muda o status. */
 export function usePortas() {
   const [locais, setLocais] = useState<Local[]>([]);

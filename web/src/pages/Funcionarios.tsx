@@ -1,22 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
 import { supabase } from "../lib/supabase";
-import { usePortas } from "../lib/dados";
+import { buscarTodos, usePortas } from "../lib/dados";
 import { useSessao } from "../components/Sessao";
-import type { Dispositivo, Local, Pessoa, Permissao, Sincronizacao } from "../lib/tipos";
+import type { Departamento, Dispositivo, Local, Pessoa, Permissao, Sincronizacao } from "../lib/tipos";
 import { prepararFoto, tempoDesde } from "../lib/util";
 import { Avatar, Carregando, Modal, useAvisos, Vazio } from "../components/Ui";
 import { Camera } from "../components/Camera";
 
-/** O Supabase devolve no máximo 1.000 linhas por vez; isto busca tudo em partes. */
-async function buscarTodos<T>(tabela: string, colunas = "*"): Promise<T[]> {
-  const tudo: T[] = [];
-  for (let de = 0; ; de += 1000) {
-    const { data, error } = await supabase.from(tabela).select(colunas).range(de, de + 999);
-    if (error) throw error;
-    tudo.push(...((data ?? []) as T[]));
-    if (!data || data.length < 1000) return tudo;
-  }
-}
 
 const vencido = (p: Pessoa) => !!p.valido_ate && p.valido_ate < new Date().toLocaleDateString("sv-SE");
 
@@ -52,14 +43,20 @@ export function Funcionarios() {
   const [busca, setBusca] = useState("");
   const [situacao, setSituacao] = useState("ativos");
   const [editando, setEditando] = useState<Pessoa | "nova" | null>(null);
+  const [departamentos, setDepartamentos] = useState<Departamento[]>([]);
+  const [filtroDep, setFiltroDep] = useState("");
+  const [params, setParams] = useSearchParams();
 
   const recarregar = useCallback(async () => {
     try {
-      const [p, pe, s] = await Promise.all([
+      const [p, pe, s, d] = await Promise.all([
         buscarTodos<Pessoa>("pessoas"),
         buscarTodos<Permissao>("permissoes", "pessoa_id,dispositivo_id"),
         buscarTodos<Sincronizacao>("sincronizacao"),
+        buscarTodos<Departamento>("departamentos", "id,nome"),
       ]);
+      d.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+      setDepartamentos(d);
       p.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
       setPessoas(p);
       setPermissoes(pe);
@@ -71,6 +68,17 @@ export function Funcionarios() {
   }, [avisar]);
 
   useEffect(() => { recarregar(); }, [recarregar]);
+
+  // Vindo da tela de Departamentos: abre direto o cadastro da pessoa
+  useEffect(() => {
+    const id = params.get("pessoa");
+    if (!id || !pessoas.length) return;
+    const p = pessoas.find((x) => x.id === id);
+    if (p) setEditando(p);
+    setParams({}, { replace: true });
+  }, [params, pessoas, setParams]);
+
+  const nomeDep = useMemo(() => new Map(departamentos.map((d) => [d.id, d.nome])), [departamentos]);
 
   // O agente atualiza a sincronização; o painel acompanha ao vivo.
   useEffect(() => {
@@ -92,8 +100,11 @@ export function Funcionarios() {
   const visiveis = pessoas.filter((p) => {
     if (situacao === "ativos" && !p.ativo) return false;
     if (situacao === "inativos" && p.ativo) return false;
+    if (filtroDep === "sem" && p.departamento_id) return false;
+    if (filtroDep && filtroDep !== "sem" && p.departamento_id !== filtroDep) return false;
     const b = busca.trim().toLowerCase();
-    return !b || `${p.nome} ${p.codigo} ${p.setor ?? ""} ${p.documento ?? ""}`.toLowerCase().includes(b);
+    const dep = p.departamento_id ? nomeDep.get(p.departamento_id) ?? "" : "";
+    return !b || `${p.nome} ${p.codigo} ${dep} ${p.documento ?? ""}`.toLowerCase().includes(b);
   });
 
   return (
@@ -107,7 +118,14 @@ export function Funcionarios() {
       </div>
       <div className="filtros">
         <label className="cresce">Buscar
-          <input placeholder="Nome, ID, setor ou documento" value={busca} onChange={(e) => setBusca(e.target.value)} />
+          <input placeholder="Nome, ID, departamento ou documento" value={busca} onChange={(e) => setBusca(e.target.value)} />
+        </label>
+        <label>Departamento
+          <select value={filtroDep} onChange={(e) => setFiltroDep(e.target.value)}>
+            <option value="">Todos</option>
+            {departamentos.map((d) => <option key={d.id} value={d.id}>{d.nome}</option>)}
+            <option value="sem">Sem departamento</option>
+          </select>
         </label>
         <label>Situação
           <select value={situacao} onChange={(e) => setSituacao(e.target.value)}>
@@ -124,7 +142,7 @@ export function Funcionarios() {
         ) : (
           <div className="tabela-envolve">
             <table className="livro clicavel">
-              <thead><tr><th></th><th>Nome</th><th>ID</th><th>Setor</th><th>Acesso até</th><th>Nos aparelhos</th></tr></thead>
+              <thead><tr><th></th><th>Nome</th><th>ID</th><th>Departamento</th><th>Acesso até</th><th>Nos aparelhos</th></tr></thead>
               <tbody>
                 {visiveis.map((p) => {
                   const r = resumoSync(p, portasDe.get(p.id) ?? [], sync, dispositivos);
@@ -133,7 +151,7 @@ export function Funcionarios() {
                       <td className="col-avatar"><Avatar caminho={p.foto_path} nome={p.nome} tamanho={34} /></td>
                       <td><b>{p.nome}</b></td>
                       <td className="num">{p.codigo}</td>
-                      <td>{p.setor || "—"}</td>
+                      <td>{p.departamento_id ? nomeDep.get(p.departamento_id) : <span className="sutil">Sem departamento</span>}</td>
                       <td>{p.valido_ate ? new Date(p.valido_ate + "T12:00").toLocaleDateString("pt-BR") : "Sem limite"}</td>
                       <td><span className={"selo " + r.classe} title={r.titulo}>{r.texto}</span></td>
                     </tr>
@@ -148,21 +166,23 @@ export function Funcionarios() {
       {editando && (
         <FormPessoa pessoa={editando === "nova" ? null : editando} locais={locais} dispositivos={dispositivos}
           portasAtuais={editando === "nova" ? [] : portasDe.get(editando.id) ?? []} sync={sync}
+          departamentos={departamentos}
           aoFechar={() => setEditando(null)} aoSalvar={() => { setEditando(null); recarregar(); }} />
       )}
     </>
   );
 }
 
-function FormPessoa({ pessoa, locais, dispositivos, portasAtuais, sync, aoFechar, aoSalvar }: {
+function FormPessoa({ pessoa, locais, dispositivos, portasAtuais, sync, departamentos, aoFechar, aoSalvar }: {
   pessoa: Pessoa | null; locais: Local[]; dispositivos: Dispositivo[]; portasAtuais: string[];
+  departamentos: Departamento[];
   sync: Map<string, Sincronizacao>; aoFechar: () => void; aoSalvar: () => void;
 }) {
   const avisar = useAvisos();
   const { sessao } = useSessao();
   const [nome, setNome] = useState(pessoa?.nome ?? "");
   const [documento, setDocumento] = useState(pessoa?.documento ?? "");
-  const [setor, setSetor] = useState(pessoa?.setor ?? "");
+  const [departamentoId, setDepartamentoId] = useState(pessoa?.departamento_id ?? "");
   const [validoAte, setValidoAte] = useState(pessoa?.valido_ate ?? "");
   const [ativo, setAtivo] = useState(pessoa?.ativo ?? true);
   const [portas, setPortas] = useState<Set<string>>(new Set(portasAtuais));
@@ -197,7 +217,7 @@ function FormPessoa({ pessoa, locais, dispositivos, portasAtuais, sync, aoFechar
     setSalvando(true);
     try {
       const dados = {
-        nome: nome.trim(), documento: documento.trim() || null, setor: setor.trim() || null,
+        nome: nome.trim(), documento: documento.trim() || null, departamento_id: departamentoId || null,
         valido_ate: validoAte || null, ativo,
       };
       let atual: Pessoa;
@@ -272,7 +292,12 @@ function FormPessoa({ pessoa, locais, dispositivos, portasAtuais, sync, aoFechar
             <label className="largura-total">Nome completo
               <input value={nome} onChange={(e) => setNome(e.target.value)} required autoFocus maxLength={60} />
             </label>
-            <label>Setor<input value={setor} onChange={(e) => setSetor(e.target.value)} placeholder="Ex.: Logística" /></label>
+            <label>Departamento
+              <select value={departamentoId} onChange={(e) => setDepartamentoId(e.target.value)}>
+                <option value="">Sem departamento</option>
+                {departamentos.map((d) => <option key={d.id} value={d.id}>{d.nome}</option>)}
+              </select>
+            </label>
             <label>Matrícula / documento<input value={documento} onChange={(e) => setDocumento(e.target.value)} /></label>
             <label><span>Válido até <span className="sutil">(vazio = sem limite)</span></span>
               <input type="date" value={validoAte} onChange={(e) => setValidoAte(e.target.value)} />

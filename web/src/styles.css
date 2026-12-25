@@ -269,3 +269,31 @@ label.check input { width: 17px; height: 17px; accent-color: var(--grafite); }
   .resumo { font-size: 1.05rem; }
   .form-pessoa, .campos { grid-template-columns: 1fr; }
 }
+
+/* ---------- Departamentos ---------- */
+.dep-grade { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 20px; align-items: start; }
+.dep-lista { display: flex; flex-direction: column; border-top: 2px solid var(--grafite); }
+.dep-lista button {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 10px; text-align: left;
+  font: inherit; background: none; border: 0; border-bottom: 1px solid var(--pauta); padding: 10px 10px 10px 12px;
+  cursor: pointer; color: var(--grafite);
+}
+.dep-lista button:hover { background: #dcdfd9; }
+.dep-lista button.ativo { background: var(--papel); font-weight: 700; box-shadow: inset 4px 0 0 var(--sinal); }
+.dep-lista .dep-sem { color: var(--lapis); font-style: italic; }
+.dep-qtd { font-variant-numeric: tabular-nums; color: var(--lapis); font-weight: 400; font-size: .9rem; }
+.dep-nome { font-size: 1.6rem; }
+.abas { display: flex; gap: 4px; border-bottom: 2px solid var(--grafite); margin: 14px 0 12px; }
+.abas button {
+  font: inherit; font-weight: 600; background: none; border: 1px solid transparent; border-bottom: 0;
+  padding: 8px 14px; cursor: pointer; color: var(--lapis); margin-bottom: -2px;
+}
+.abas button[aria-selected="true"] { color: var(--grafite); background: var(--papel); border-color: var(--grafite); border-bottom: 2px solid var(--papel); }
+.filtros-dentro { background: #eef0eb; margin-bottom: 10px; }
+.dep-contagem { margin: 4px 0 8px; }
+.cor-verde { color: var(--verde); }
+@media (max-width: 900px) {
+  .dep-grade { grid-template-columns: 1fr; }
+  .dep-lista { flex-direction: row; overflow-x: auto; border-top: 0; border-bottom: 2px solid var(--grafite); }
+  .dep-lista button { border-bottom: 0; white-space: nowrap; }
+}

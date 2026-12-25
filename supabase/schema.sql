@@ -55,6 +55,13 @@ create table if not exists public.dispositivos (
   criado_em timestamptz not null default now()
 );
 
+-- ---------- Departamentos ----------
+create table if not exists public.departamentos (
+  id uuid primary key default gen_random_uuid(),
+  nome text not null unique,
+  criado_em timestamptz not null default now()
+);
+
 -- ---------- Funcionários ----------
 create sequence if not exists public.codigo_pessoa_seq start 100001;
 
@@ -64,6 +71,7 @@ create table if not exists public.pessoas (
   nome text not null,
   documento text,
   setor text,
+  departamento_id uuid references public.departamentos (id) on delete set null,
   ativo boolean not null default true,
   valido_ate date,
   foto_path text,
@@ -77,7 +85,8 @@ returns trigger language plpgsql as $$
 begin new.atualizado_em = now(); return new; end $$;
 
 drop trigger if exists pessoas_atualizado on public.pessoas;
-create trigger pessoas_atualizado before update on public.pessoas
+create trigger pessoas_atualizado
+  before update of codigo, nome, ativo, valido_ate, foto_path on public.pessoas
   for each row execute function public.marcar_atualizado();
 
 -- Quais portas cada pessoa pode abrir
@@ -135,7 +144,7 @@ create index if not exists comandos_pendentes_idx on public.comandos (status, cr
 do $$
 declare t text;
 begin
-  foreach t in array array['perfis','locais','dispositivos','pessoas','permissoes',
+  foreach t in array array['perfis','locais','dispositivos','departamentos','pessoas','permissoes',
                            'sincronizacao','eventos','comandos'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists operadores_tudo on public.%I', t);

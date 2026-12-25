@@ -14,12 +14,18 @@ export interface Dispositivo {
   ultimo_contato: string | null;
 }
 
+export interface Departamento {
+  id: string;
+  nome: string;
+}
+
 export interface Pessoa {
   id: string;
   codigo: string;
   nome: string;
   documento: string | null;
   setor: string | null;
+  departamento_id: string | null;
   ativo: boolean;
   valido_ate: string | null;
   foto_path: string | null;
