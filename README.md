@@ -79,12 +79,28 @@ Exemplo com dois aparelhos no mesmo local:
 ```
 
 ### Ligar o agente sozinho quando o PC iniciar
-1. Abra o **Agendador de Tarefas** do Windows → **Criar Tarefa**.
-2. Aba *Geral*: nome "Agente Controle de Acesso", marque *Executar estando o usuário conectado ou não*.
-3. Aba *Disparadores*: **Novo → Ao iniciar**.
-4. Aba *Ações*: **Novo → Iniciar um programa** → escolha o `iniciar_agente.bat`
-   e, em *Iniciar em*, coloque a pasta do agente (ex.: `C:\agente`).
-5. Aba *Configurações*: desmarque *Interromper a tarefa se ela for executada por mais de*.
+1. Feche a janela do `iniciar_agente.bat`, se estiver aberta.
+2. Dê dois cliques em **`instalar_inicio_automatico.bat`** e aceite a permissão de administrador.
+3. Pronto: o agente passa a rodar em segundo plano, liga junto com o Windows (mesmo sem ninguém
+   fazer login) e se reinicia sozinho se parar. Para acompanhar, abra o **`ver_log.bat`**.
+
+Para desfazer, use o `remover_inicio_automatico.bat`.
+
+**No computador do agente**, entre na BIOS e ative **"Restore on AC Power Loss"** (ou "AC Back",
+"Power On after Power Fail"). Assim ele liga sozinho quando a energia volta.
+
+## Quedas de energia e servidor desligado
+
+- **Os faciais decidem sozinhos.** Todo funcionário cadastrado no painel fica gravado na memória do
+  aparelho, com foto, portas e horário. Com o computador do agente desligado ou sem internet, quem tem
+  permissão continua entrando normalmente.
+- **Nenhum acesso se perde.** O aparelho guarda o registro de cada passagem. Quando o agente volta,
+  ele busca no aparelho tudo o que aconteceu enquanto estava fora e envia ao painel, sem duplicar.
+  Ele também confere isso a cada 5 minutos, o que cobre quedas de internet.
+- **Relógio:** quando o aparelho volta de uma queda, o agente confere a hora dele e acerta se estiver errada.
+- **Rostos:** se um aparelho perder cadastros ao religar, o agente regrava sozinho.
+- **Sem energia nenhuma**, nada funciona: nem o facial nem a fechadura. Para as portas continuarem
+  operando durante a queda, ligue facial, fechadura, fonte e switch num **nobreak**.
 
 ---
 

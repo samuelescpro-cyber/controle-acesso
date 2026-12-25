@@ -141,8 +141,10 @@ create table if not exists public.eventos (
   metodo int,
   codigo_erro int,
   ocorrido_em timestamptz not null default now(),
-  recebido_em timestamptz not null default now()
+  recebido_em timestamptz not null default now(),
+  rec_no bigint            -- número do registro no aparelho (evita duplicar ao recuperar)
 );
+create unique index if not exists eventos_aparelho_registro_idx on public.eventos (dispositivo_id, rec_no);
 create index if not exists eventos_ocorrido_idx on public.eventos (ocorrido_em desc);
 create index if not exists eventos_dispositivo_idx on public.eventos (dispositivo_id, ocorrido_em desc);
 

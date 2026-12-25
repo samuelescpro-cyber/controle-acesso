@@ -67,7 +67,8 @@ export function Acessos() {
     if (f.porta && e.dispositivo_id !== f.porta) return;
     if (f.resultado && e.liberado !== (f.resultado === "liberado")) return;
     if (b && !`${e.nome_usuario ?? ""} ${e.codigo_usuario ?? ""}`.toLowerCase().includes(b)) return;
-    setEventos((lista) => [e, ...lista]);
+    // acessos recuperados do aparelho chegam atrasados: mantém a lista em ordem de horário
+    setEventos((lista) => [e, ...lista].sort((a, b) => b.ocorrido_em.localeCompare(a.ocorrido_em)));
     setNovos((s) => new Set(s).add(e.id));
   }, []));
 

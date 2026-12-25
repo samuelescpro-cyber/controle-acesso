@@ -1,0 +1,24 @@
+﻿# Faz o agente ligar sozinho quando o computador ligar (mesmo sem ninguém fazer login)
+# e reiniciar sozinho se parar. Rode pelo arquivo instalar_inicio_automatico.bat.
+$ErrorActionPreference = "Stop"
+$pasta = Split-Path -Parent $MyInvocation.MyCommand.Path
+$python = (Get-Command python -ErrorAction Stop).Source
+if ($python -like "*WindowsApps*") {
+    throw "O Python encontrado é o atalho da Microsoft Store. Instale o Python pelo python.org marcando 'Add Python to PATH'."
+}
+
+$acao = New-ScheduledTaskAction -Execute $python -Argument "`"$pasta\agente.py`"" -WorkingDirectory $pasta
+$gatilho = New-ScheduledTaskTrigger -AtStartup
+$gatilho.Delay = "PT45S"   # espera a rede subir
+$conta = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+$config = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
+    -RestartCount 9999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -MultipleInstances IgnoreNew
+
+Register-ScheduledTask -TaskName "Agente Controle de Acesso" -Action $acao -Trigger $gatilho `
+    -Principal $conta -Settings $config -Force | Out-Null
+Start-ScheduledTask -TaskName "Agente Controle de Acesso"
+
+Write-Host ""
+Write-Host "Pronto! O agente agora liga sozinho com o computador e já está rodando em segundo plano."
+Write-Host "Para acompanhar o que ele faz, abra o ver_log.bat."

@@ -18,6 +18,7 @@ Uso:
 import base64
 import io
 import re
+import socket
 import json
 import logging
 import os
@@ -37,7 +38,10 @@ ARQ_ESTADO = os.path.join(PASTA, "estado.json")
 LIMITE_FOTO = 100 * 1024          # bytes; o manual aceita até 200 KB
 VALIDADE_PADRAO = "2037-12-31 23:59:59"
 VERIFICAR_A_CADA_S = 6 * 3600
-LISTA_A_CADA_S = 30 * 60          # relê a lista de usuários de cada aparelho     # confere de tempos em tempos se os rostos continuam no aparelho
+LISTA_A_CADA_S = 30 * 60
+RECUPERAR_A_CADA_S = 5 * 60       # busca no aparelho os acessos que não chegaram ao vivo
+RECUPERAR_PRIMEIRA_VEZ_S = 24 * 3600
+PORTA_TRAVA = 47831               # impede dois agentes rodando no mesmo computador          # relê a lista de usuários de cada aparelho     # confere de tempos em tempos se os rostos continuam no aparelho
 COMANDO_EXPIRA_S = 20             # comando de abrir porta mais velho que isso é descartado
 
 log = logging.getLogger("agente")
@@ -86,6 +90,11 @@ class Supabase:
             if len(parte) < 1000:
                 return tudo
             inicio += 1000
+
+    def inserir_sem_repetir(self, tabela, dados, conflito):
+        """Insere e ignora o que já existe (mesmo registro do aparelho enviado duas vezes)."""
+        self._req("POST", f"/rest/v1/{tabela}", params={"on_conflict": conflito}, json=dados,
+                  headers={"Prefer": "resolution=ignore-duplicates,return=minimal"})
 
     def inserir(self, tabela, dados):
         self._req("POST", f"/rest/v1/{tabela}", json=dados, headers={"Prefer": "return=minimal"})
@@ -205,6 +214,22 @@ class Facial:
             if self.usuario_existe(user_id):
                 raise
 
+    def hora(self):
+        texto = self._comando("GET", "global.cgi?action=getCurrentTime", timeout=8)
+        valor = texto.split("=", 1)[-1].strip()
+        return datetime.strptime(valor, "%Y-%m-%d %H:%M:%S")
+
+    def acertar_hora(self, quando):
+        self._comando("GET", "global.cgi?action=setCurrentTime",
+                      params={"time": quando.strftime("%Y-%m-%d %H:%M:%S")}, timeout=8)
+
+    def buscar_registros(self, inicio, fim, quantos=500):
+        """Registros de acesso guardados no aparelho entre dois instantes (segundos UTC)."""
+        r = self._chamar("GET", "recordFinder.cgi?action=find&name=AccessControlCardRec",
+                         params={"StartTime": int(inicio), "EndTime": int(fim), "count": quantos},
+                         timeout=40)
+        return _ler_lista(r.text)
+
     def listar_usuarios(self):
         """Lê todos os usuários gravados no aparelho, inclusive os cadastrados pela tela dele."""
         r = self._chamar("GET", "AccessUser.cgi?action=startFind")
@@ -265,7 +290,7 @@ def _ler_lista(texto):
     """Lista de usuários do doFind, em JSON ({"Info": [...]}) ou chave=valor (Info[0].UserID=...)."""
     try:
         dados = json.loads(texto)
-        for chave in ("Info", "info", "Users", "UserList"):
+        for chave in ("Info", "info", "Users", "UserList", "records", "Records"):
             if isinstance(dados.get(chave), list):
                 return dados[chave]
         return []
@@ -321,6 +346,18 @@ class Estado:
         with self.trava:
             return dict(self.dados.get(disp, {}))
 
+    def valor(self, secao, chave):
+        with self.trava:
+            return self.dados.get(secao, {}).get(chave)
+
+    def definir(self, secao, chave, v):
+        with self.trava:
+            self.dados.setdefault(secao, {})[chave] = v
+            tmp = ARQ_ESTADO + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.dados, f, indent=1)
+            os.replace(tmp, ARQ_ESTADO)
+
     def horario_gravado(self, disp, hid):
         with self.trava:
             return self.dados.get("_horarios", {}).get(disp, {}).get(hid)
@@ -372,6 +409,8 @@ class Agente:
         self.verificar = set()          # aparelhos que precisam conferir os cadastros
         self.ultima_verificacao = {}
         self.ultima_lista = {}
+        self.recuperar_agora = set()
+        self.ultima_recuperacao = {}
 
     # ---------- status ----------
     def batimento(self):
@@ -383,8 +422,10 @@ class Agente:
                     if not self.online.get(disp):
                         log.info("Aparelho %s online (%s)", ap.ip, versao)
                         # voltou (ou o agente acabou de iniciar): o aparelho pode ter
-                        # reiniciado, então confere se os rostos continuam lá
+                        # reiniciado, então confere rostos, relógio e acessos perdidos
                         self.verificar.add(disp)
+                        self.recuperar_agora.add(disp)
+                        self.conferir_relogio(ap)
                     elif time.time() - self.ultima_verificacao.get(disp, 0) > VERIFICAR_A_CADA_S:
                         self.verificar.add(disp)
                     self.online[disp] = True
@@ -526,12 +567,13 @@ class Agente:
             time.sleep(espera)
             espera = min(espera * 2, 60)
 
-    def registrar_evento(self, disp, ev):
-        codigo = ev.get("UserID") or None
+    def linha_do_evento(self, disp, ev, quando):
+        """Converte um acesso do aparelho (ao vivo ou recuperado) em linha da tabela eventos."""
+        codigo = str(ev.get("UserID") or "").strip() or None
         pessoa = self.pessoas_por_codigo.get(codigo) if codigo else None
-        num = lambda v: int(v) if v not in (None, "") and v.lstrip("-").isdigit() else None
-        liberado = ev.get("Status", "1") == "1"
-        dados = {
+        num = lambda v: int(v) if v not in (None, "") and str(v).lstrip("-").isdigit() else None
+        liberado = str(ev.get("Status", "1")) != "0"
+        return {
             "dispositivo_id": disp,
             "pessoa_id": pessoa["id"] if pessoa else None,
             "codigo_usuario": codigo,
@@ -539,15 +581,78 @@ class Agente:
             "liberado": liberado,
             "metodo": num(ev.get("Method")),
             "codigo_erro": None if liberado else num(ev.get("ErrorCode")),
-            "ocorrido_em": agora_iso(),
+            "ocorrido_em": quando,
+            "rec_no": num(ev.get("RecNo")),
         }
+
+    def registrar_evento(self, disp, ev):
+        dados = self.linha_do_evento(disp, ev, agora_iso())
         for tentativa in range(3):
             try:
-                self.sb.inserir("eventos", dados)
+                self.sb.inserir_sem_repetir("eventos", dados, "dispositivo_id,rec_no")
                 return
             except Exception as e:
                 log.warning("Falha ao enviar acesso (tentativa %d): %s", tentativa + 1, e)
                 time.sleep(2 * (tentativa + 1))
+        # Se não deu para enviar agora (internet fora), a recuperação busca depois no aparelho
+        self.recuperar_agora.add(disp)
+
+    # ---------- relógio e acessos perdidos ----------
+    def conferir_relogio(self, ap):
+        """Depois de uma queda de energia o aparelho pode voltar com a hora errada."""
+        try:
+            diferenca = abs((ap.hora() - datetime.now()).total_seconds())
+            if diferenca > 120:
+                ap.acertar_hora(datetime.now())
+                log.warning("Relógio de %s estava %d min errado; acertado", ap.ip, diferenca // 60)
+        except Exception as e:
+            log.debug("Não consegui conferir o relógio de %s: %s", ap.ip, e)
+
+    def recuperar(self, disp):
+        """Busca no aparelho os acessos desde o último conferido e envia os que faltam."""
+        ap = self.aparelhos[disp]
+        if not self.pessoas_por_codigo:   # agente acabou de ligar: carrega os nomes antes
+            pessoas = self.sb.listar("pessoas", {"select": "id,codigo,nome"})
+            self.pessoas_por_codigo = {p["codigo"]: p for p in pessoas}
+        desde = self.estado.valor("_registros", disp)
+        inicio = (desde - 120) if desde else time.time() - RECUPERAR_PRIMEIRA_VEZ_S
+        total = 0
+        while True:
+            fim = time.time() + 60
+            registros = ap.buscar_registros(inicio, fim)
+            if not registros:
+                break
+            linhas, maior = [], inicio
+            for r in registros:
+                criado = int(r.get("CreateTime") or 0)
+                if not criado or not r.get("RecNo"):
+                    continue
+                maior = max(maior, criado)
+                quando = datetime.fromtimestamp(criado, timezone.utc).isoformat()
+                linhas.append(self.linha_do_evento(disp, r, quando))
+            for i in range(0, len(linhas), 500):
+                self.sb.inserir_sem_repetir("eventos", linhas[i:i + 500], "dispositivo_id,rec_no")
+            total += len(linhas)
+            self.estado.definir("_registros", disp, maior)
+            if len(registros) < 500 or maior <= inicio:
+                break
+            inicio = maior
+        self.ultima_recuperacao[disp] = time.time()
+        if total:
+            log.info("Acessos conferidos no aparelho %s: %d (os que faltavam foram enviados)", ap.ip, total)
+
+    def recuperar_sempre(self):
+        while True:
+            for disp in self.aparelhos:
+                vencido = time.time() - self.ultima_recuperacao.get(disp, 0) > RECUPERAR_A_CADA_S
+                if self.online.get(disp) and (disp in self.recuperar_agora or vencido):
+                    self.recuperar_agora.discard(disp)
+                    try:
+                        self.recuperar(disp)
+                    except Exception as e:
+                        log.warning("Não consegui recuperar os acessos de %s: %s", self.aparelhos[disp].ip, e)
+                        self.ultima_recuperacao[disp] = time.time()
+            time.sleep(15)
 
     # ---------- comandos do painel ----------
     def atender_comandos(self):
@@ -640,6 +745,7 @@ class Agente:
         threading.Thread(target=self.sincronizar_sempre, daemon=True).start()
         threading.Thread(target=self.atender_comandos, daemon=True).start()
         threading.Thread(target=self.listas_sempre, daemon=True).start()
+        threading.Thread(target=self.recuperar_sempre, daemon=True).start()
         for disp, ap in self.aparelhos.items():
             threading.Thread(target=self.ouvir_eventos, args=(disp, ap), daemon=True).start()
         while True:
@@ -689,6 +795,12 @@ if __name__ == "__main__":
     if "--testar" in sys.argv:
         sys.exit(0 if testar(config) else 1)
     configurar_log()
+    trava = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        trava.bind(("127.0.0.1", PORTA_TRAVA))
+    except OSError:
+        log.info("O agente já está rodando neste computador (início automático). Nada a fazer.")
+        sys.exit(0)
     try:
         Agente(config).rodar()
     except KeyboardInterrupt:

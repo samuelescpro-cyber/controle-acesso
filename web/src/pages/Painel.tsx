@@ -45,7 +45,9 @@ export function Painel() {
   }, []);
 
   useNovosEventos(useCallback((e: Evento) => {
-    setEventos((lista) => [e, ...lista]);
+    if (e.ocorrido_em < inicioDoDia()) return; // acesso recuperado de outro dia
+    // acessos recuperados do aparelho chegam atrasados: mantém a lista em ordem de horário
+    setEventos((lista) => [e, ...lista].sort((a, b) => b.ocorrido_em.localeCompare(a.ocorrido_em)));
     setNovos((s) => new Set(s).add(e.id));
   }, []));
 

@@ -1,7 +1,7 @@
 @echo off
 cd /d "%~dp0"
-:loop
+title Agente Controle de Acesso
 python agente.py
-echo O agente parou. Reiniciando em 10 segundos...
-timeout /t 10 /nobreak >nul
-goto loop
+echo.
+echo O agente parou. Se o inicio automatico estiver instalado, ele ja esta rodando em segundo plano.
+pause
