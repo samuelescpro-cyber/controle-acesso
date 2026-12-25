@@ -98,7 +98,7 @@ export function Painel() {
         <section className="folha">
           <div className="folha-topo">
             <h2>Passagens de hoje</h2>
-            <Link to="/acessos" className="btn-link">Abrir livro completo</Link>
+            <Link to="/acessos" className="btn-link">Abrir lista completa</Link>
           </div>
           <div className="filtros filtros-dentro">
             <div className="segmentos" role="group" aria-label="Resultado">

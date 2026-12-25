@@ -92,7 +92,7 @@ export function Acessos() {
   return (
     <>
       <div className="topo">
-        <h1>Livro de acessos</h1>
+        <h1>Lista de acessos</h1>
         <button className="btn" onClick={exportar} disabled={!eventos.length}>Exportar planilha</button>
       </div>
       <div className="filtros">

@@ -108,7 +108,6 @@ export function Departamentos() {
 function DetalheDepartamento({ id, nome, pessoas, aoEditar }: {
   id: string; nome: string; pessoas: Pessoa[]; aoEditar?: () => void;
 }) {
-  const [aba, setAba] = useState<"pessoas" | "acessos">("pessoas");
   const ativos = pessoas.filter((p) => p.ativo).length;
   const navegar = useNavigate();
 
@@ -125,13 +124,8 @@ function DetalheDepartamento({ id, nome, pessoas, aoEditar }: {
         {aoEditar && <button className="btn" onClick={aoEditar}>Renomear ou excluir</button>}
       </div>
 
-      <div className="abas" role="tablist">
-        <button role="tab" aria-selected={aba === "pessoas"} onClick={() => setAba("pessoas")}>Funcionários</button>
-        <button role="tab" aria-selected={aba === "acessos"} onClick={() => setAba("acessos")}>Histórico de acessos</button>
-      </div>
-
-      {aba === "pessoas" ? (
-        !pessoas.length ? (
+      <h3 className="dep-secao">Funcionários</h3>
+      {!pessoas.length ? (
           <Vazio>Ninguém neste departamento ainda. Escolha o departamento no cadastro de cada funcionário.</Vazio>
         ) : (
           <div className="tabela-envolve">
@@ -149,10 +143,10 @@ function DetalheDepartamento({ id, nome, pessoas, aoEditar }: {
               </tbody>
             </table>
           </div>
-        )
-      ) : (
-        <HistoricoDepartamento id={id} />
-      )}
+        )}
+
+      <h3 className="dep-secao">Lista de acessos</h3>
+      <HistoricoDepartamento id={id} />
     </section>
   );
 }

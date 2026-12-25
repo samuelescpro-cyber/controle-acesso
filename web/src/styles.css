@@ -325,3 +325,5 @@ label.check input { width: 17px; height: 17px; accent-color: var(--grafite); }
 .segmentos button:first-child { margin-left: 0; }
 .segmentos button[aria-pressed="true"] { background: var(--mc-escuro); color: #fff; }
 .limpar { align-self: center; margin-top: 18px; }
+.dep-secao { font-size: 1.15rem; margin: 22px 0 8px; padding-bottom: 6px; border-bottom: 2px solid var(--grafite); }
+.dep-detalhe .folha-topo + .dep-secao { margin-top: 14px; }
