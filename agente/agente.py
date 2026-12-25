@@ -1,0 +1,487 @@
+"""
+Agente local do Controle de Acesso (Intelbras SS 3530 MF FACE).
+
+Roda em um computador de cada local, na mesma rede dos aparelhos. Ele:
+  * envia para os aparelhos os funcionários e fotos cadastrados no painel;
+  * remove dos aparelhos quem foi desligado, excluído ou perdeu a permissão;
+  * manda cada acesso (liberado ou negado) para o painel, em tempo real;
+  * executa os comandos de "Abrir porta" do painel;
+  * informa se cada aparelho está online.
+
+Ele só remove dos aparelhos pessoas que ele mesmo cadastrou. Quem já estava
+no aparelho antes nunca é tocado.
+
+Uso:
+  python agente.py            roda o agente
+  python agente.py --testar   só confere a configuração e sai
+"""
+import base64
+import io
+import json
+import logging
+import os
+import sys
+import threading
+import time
+from datetime import date, datetime, timedelta, timezone
+from logging.handlers import RotatingFileHandler
+
+import requests
+from PIL import Image, ImageOps
+from requests.auth import HTTPDigestAuth
+
+PASTA = os.path.dirname(os.path.abspath(__file__))
+ARQ_CONFIG = os.path.join(PASTA, "config.json")
+ARQ_ESTADO = os.path.join(PASTA, "estado.json")
+LIMITE_FOTO = 100 * 1024          # bytes; o manual aceita até 200 KB
+VALIDADE_PADRAO = "2037-12-31 23:59:59"
+COMANDO_EXPIRA_S = 20             # comando de abrir porta mais velho que isso é descartado
+
+log = logging.getLogger("agente")
+
+
+def configurar_log():
+    log.setLevel(logging.INFO)
+    fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%d/%m %H:%M:%S")
+    arquivo = RotatingFileHandler(os.path.join(PASTA, "agente.log"), maxBytes=2_000_000,
+                                  backupCount=3, encoding="utf-8")
+    arquivo.setFormatter(fmt)
+    tela = logging.StreamHandler(sys.stdout)
+    tela.setFormatter(fmt)
+    log.addHandler(arquivo)
+    log.addHandler(tela)
+
+
+def agora_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+# =====================================================================
+# Supabase (REST direto, sem bibliotecas extras)
+# =====================================================================
+class Supabase:
+    def __init__(self, url, chave):
+        self.url = url.rstrip("/")
+        self.cab = {"apikey": chave, "Authorization": f"Bearer {chave}"}
+
+    def _req(self, metodo, caminho, **kw):
+        kw.setdefault("timeout", 20)
+        headers = {**self.cab, **kw.pop("headers", {})}
+        r = requests.request(metodo, self.url + caminho, headers=headers, **kw)
+        if r.status_code >= 400:
+            raise RuntimeError(f"Supabase {r.status_code}: {r.text[:300]}")
+        return r
+
+    def listar(self, tabela, params):
+        """Busca todas as linhas, de 1.000 em 1.000."""
+        tudo, inicio = [], 0
+        while True:
+            r = self._req("GET", f"/rest/v1/{tabela}", params=params,
+                          headers={"Range": f"{inicio}-{inicio + 999}"})
+            parte = r.json()
+            tudo += parte
+            if len(parte) < 1000:
+                return tudo
+            inicio += 1000
+
+    def inserir(self, tabela, dados):
+        self._req("POST", f"/rest/v1/{tabela}", json=dados, headers={"Prefer": "return=minimal"})
+
+    def atualizar(self, tabela, filtros, dados):
+        self._req("PATCH", f"/rest/v1/{tabela}", params=filtros, json=dados,
+                  headers={"Prefer": "return=minimal"})
+
+    def gravar(self, tabela, dados, conflito):
+        self._req("POST", f"/rest/v1/{tabela}", params={"on_conflict": conflito}, json=dados,
+                  headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+
+    def baixar_foto(self, caminho):
+        return self._req("GET", f"/storage/v1/object/fotos/{caminho}", timeout=60).content
+
+
+# =====================================================================
+# Aparelho Intelbras (API CGI, autenticação Digest)
+# =====================================================================
+class ErroAparelho(Exception):
+    pass
+
+
+class Facial:
+    def __init__(self, ip, usuario, senha):
+        base = ip if ip.startswith("http") else "http://" + ip
+        self.base = base.rstrip("/") + "/cgi-bin/"
+        self.ip = ip
+        self.auth = HTTPDigestAuth(usuario, senha)
+
+    def _chamar(self, metodo, caminho, **kw):
+        kw.setdefault("timeout", 15)
+        try:
+            r = requests.request(metodo, self.base + caminho, auth=self.auth, **kw)
+        except requests.Timeout:
+            raise ErroAparelho("tempo esgotado")
+        except requests.ConnectionError:
+            raise ErroAparelho("sem conexão com o aparelho")
+        if r.status_code == 401:
+            raise ErroAparelho("usuário ou senha do aparelho incorretos")
+        if r.status_code != 200:
+            raise ErroAparelho(f"HTTP {r.status_code}: {r.text.strip()[:200]}")
+        return r
+
+    def _comando(self, metodo, caminho, **kw):
+        texto = self._chamar(metodo, caminho, **kw).text.strip()
+        if "error" in texto.lower():
+            raise ErroAparelho(texto[:200])
+        return texto
+
+    def versao(self):
+        texto = self._comando("GET", "magicBox.cgi?action=getSoftwareVersion", timeout=8)
+        return texto.split("=", 1)[-1]
+
+    def usuario_existe(self, user_id):
+        try:
+            r = self._chamar("GET", "AccessUser.cgi?action=list", params={"UserIDList[0]": user_id})
+        except ErroAparelho as e:
+            if str(e).startswith("HTTP 400"):
+                return False
+            raise
+        return any(l.strip().endswith(f"UserID={user_id}") for l in r.text.splitlines())
+
+    def gravar_usuario(self, user_id, nome, valido_ate):
+        corpo = {"UserList": [{
+            "UserID": user_id, "UserName": nome[:30], "UserType": 0, "UserStatus": 0,
+            "Authority": 2, "Doors": [0], "TimeSections": [255],
+            "ValidFrom": "2020-01-01 00:00:00", "ValidTo": valido_ate,
+        }]}
+        self._comando("POST", "AccessUser.cgi?action=insertMulti", json=corpo)
+
+    def gravar_face(self, user_id, jpeg):
+        try:  # remove a face antiga, se houver; erro aqui não importa
+            self._chamar("GET", "AccessFace.cgi?action=removeMulti", params={"UserIDList[0]": user_id})
+        except ErroAparelho:
+            pass
+        corpo = {"FaceList": [{"UserID": user_id, "PhotoData": [base64.b64encode(jpeg).decode()]}]}
+        self._comando("POST", "AccessFace.cgi?action=insertMulti", json=corpo, timeout=40)
+
+    def remover(self, user_id):
+        try:
+            self._chamar("GET", "AccessFace.cgi?action=removeMulti", params={"UserIDList[0]": user_id})
+        except ErroAparelho:
+            pass
+        try:
+            self._comando("GET", "AccessUser.cgi?action=removeMulti", params={"UserIDList[0]": user_id})
+        except ErroAparelho:
+            if self.usuario_existe(user_id):
+                raise
+
+    def abrir_porta(self):
+        """No firmware antigo o aparelho abre mas pode não responder. Tempo esgotado = enviado."""
+        try:
+            return self._comando("GET", "accessControl.cgi?action=openDoor&channel=1&Type=Remote",
+                                 timeout=8)
+        except ErroAparelho as e:
+            if str(e) == "tempo esgotado":
+                return "enviado (o aparelho não confirmou)"
+            raise
+
+    def eventos(self):
+        r = self._chamar("GET", "snapManager.cgi?action=attachFileProc&channel=1&heartbeat=5"
+                         "&Flags[0]=Event&Events=[AccessControl]", stream=True, timeout=(10, 30))
+        atual = {}
+        with r:
+            for bruta in r.iter_lines(chunk_size=1):
+                linha = bruta.decode("utf-8", "ignore").strip()
+                if linha.startswith("Events[0]."):
+                    chave, _, valor = linha[len("Events[0]."):].partition("=")
+                    atual[chave] = valor
+                elif atual and linha.startswith("--"):
+                    yield atual
+                    atual = {}
+
+
+def preparar_foto(bruto):
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(bruto))).convert("RGB")
+    for lado in (1000, 800, 600):
+        img.thumbnail((lado, lado))
+        for qualidade in (90, 80, 70, 60):
+            buf = io.BytesIO()
+            img.save(buf, "JPEG", quality=qualidade)
+            if buf.tell() <= LIMITE_FOTO:
+                return buf.getvalue()
+    raise ErroAparelho("não consegui reduzir a foto")
+
+
+# =====================================================================
+# Estado local: o que este agente já gravou em cada aparelho
+# =====================================================================
+class Estado:
+    def __init__(self):
+        self.trava = threading.Lock()
+        try:
+            with open(ARQ_ESTADO, encoding="utf-8") as f:
+                self.dados = json.load(f)
+        except FileNotFoundError:
+            self.dados = {}
+
+    def gravados(self, disp):
+        with self.trava:
+            return dict(self.dados.get(disp, {}))
+
+    def marcar(self, disp, codigo, versao):
+        with self.trava:
+            itens = self.dados.setdefault(disp, {})
+            if versao is None:
+                itens.pop(codigo, None)
+            else:
+                itens[codigo] = versao
+            tmp = ARQ_ESTADO + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.dados, f, indent=1)
+            os.replace(tmp, ARQ_ESTADO)
+
+
+# =====================================================================
+# Agente
+# =====================================================================
+class Agente:
+    def __init__(self, cfg):
+        self.sb = Supabase(cfg["supabase_url"], cfg["supabase_service_key"])
+        self.intervalo = int(cfg.get("intervalo_sincronizacao", 30))
+        self.aparelhos = {
+            a["dispositivo_id"]: Facial(a["ip"], a.get("usuario", "admin"), a["senha"])
+            for a in cfg["aparelhos"]
+        }
+        self.estado = Estado()
+        self.pessoas_por_codigo = {}
+        self.online = {}
+
+    # ---------- status ----------
+    def batimento(self):
+        while True:
+            for disp, ap in self.aparelhos.items():
+                try:
+                    versao = ap.versao()
+                    dados = {"status": "online", "firmware": versao, "ultimo_contato": agora_iso()}
+                    if not self.online.get(disp):
+                        log.info("Aparelho %s online (%s)", ap.ip, versao)
+                    self.online[disp] = True
+                except ErroAparelho as e:
+                    dados = {"status": "offline"}
+                    if self.online.get(disp, True):
+                        log.warning("Aparelho %s offline: %s", ap.ip, e)
+                    self.online[disp] = False
+                try:
+                    self.sb.atualizar("dispositivos", {"id": f"eq.{disp}"}, dados)
+                except Exception as e:
+                    log.warning("Não consegui atualizar o status no Supabase: %s", e)
+            time.sleep(30)
+
+    # ---------- sincronização de cadastros ----------
+    def sincronizar_sempre(self):
+        while True:
+            try:
+                self.sincronizar()
+            except Exception as e:
+                log.error("Falha na sincronização: %s", e)
+            time.sleep(self.intervalo)
+
+    def sincronizar(self):
+        ids = ",".join(self.aparelhos)
+        dispositivos = {d["id"]: d for d in self.sb.listar(
+            "dispositivos", {"select": "id,nome,ativo", "id": f"in.({ids})"})}
+        pessoas = self.sb.listar("pessoas", {
+            "select": "id,codigo,nome,ativo,valido_ate,foto_path,atualizado_em"})
+        permissoes = self.sb.listar("permissoes", {
+            "select": "pessoa_id,dispositivo_id", "dispositivo_id": f"in.({ids})"})
+
+        self.pessoas_por_codigo = {p["codigo"]: p for p in pessoas}
+        por_id = {p["id"]: p for p in pessoas}
+        hoje = date.today().isoformat()
+        fotos = {}
+
+        for disp, ap in self.aparelhos.items():
+            info = dispositivos.get(disp)
+            if not info:
+                log.warning("Dispositivo %s do config.json não existe no painel", disp)
+                continue
+            if not info["ativo"] or not self.online.get(disp):
+                continue  # porta pausada ou fora do ar: tenta na próxima rodada
+
+            desejadas = {}
+            for perm in permissoes:
+                p = por_id.get(perm["pessoa_id"])
+                if (perm["dispositivo_id"] == disp and p and p["ativo"] and p["foto_path"]
+                        and (not p["valido_ate"] or p["valido_ate"] >= hoje)):
+                    desejadas[p["codigo"]] = p
+
+            gravadas = self.estado.gravados(disp)
+
+            for codigo, p in desejadas.items():
+                if gravadas.get(codigo) == p["atualizado_em"]:
+                    continue
+                try:
+                    if codigo not in gravadas and ap.usuario_existe(codigo):
+                        raise ErroAparelho(f"o ID {codigo} já existe no aparelho com outro cadastro")
+                    if p["foto_path"] not in fotos:
+                        fotos[p["foto_path"]] = preparar_foto(self.sb.baixar_foto(p["foto_path"]))
+                    validade = f'{p["valido_ate"]} 23:59:59' if p["valido_ate"] else VALIDADE_PADRAO
+                    ap.gravar_usuario(codigo, p["nome"], validade)
+                    ap.gravar_face(codigo, fotos[p["foto_path"]])
+                    self.estado.marcar(disp, codigo, p["atualizado_em"])
+                    self.informar(codigo, disp, "ok", None)
+                    log.info("[%s] gravado: %s (%s)", info["nome"], p["nome"], codigo)
+                except Exception as e:
+                    self.informar(codigo, disp, "erro", str(e))
+                    log.warning("[%s] erro ao gravar %s: %s", info["nome"], p["nome"], e)
+
+            for codigo in set(gravadas) - set(desejadas):
+                try:
+                    ap.remover(codigo)
+                    self.estado.marcar(disp, codigo, None)
+                    self.informar(codigo, disp, "removido", None)
+                    log.info("[%s] removido: %s", info["nome"], codigo)
+                except Exception as e:
+                    self.informar(codigo, disp, "erro", f"falha ao remover: {e}")
+                    log.warning("[%s] erro ao remover %s: %s", info["nome"], codigo, e)
+
+    def informar(self, codigo, disp, estado, mensagem):
+        try:
+            self.sb.gravar("sincronizacao", {
+                "pessoa_codigo": codigo, "dispositivo_id": disp, "estado": estado,
+                "mensagem": mensagem, "atualizado_em": agora_iso(),
+            }, "pessoa_codigo,dispositivo_id")
+        except Exception as e:
+            log.warning("Não consegui informar a sincronização: %s", e)
+
+    # ---------- acessos em tempo real ----------
+    def ouvir_eventos(self, disp, ap):
+        espera = 5
+        while True:
+            try:
+                for ev in ap.eventos():
+                    espera = 5
+                    self.registrar_evento(disp, ev)
+            except (ErroAparelho, requests.RequestException) as e:
+                log.debug("Eventos de %s: %s", ap.ip, e)
+            except Exception as e:
+                log.error("Erro inesperado nos eventos de %s: %s", ap.ip, e)
+            time.sleep(espera)
+            espera = min(espera * 2, 60)
+
+    def registrar_evento(self, disp, ev):
+        codigo = ev.get("UserID") or None
+        pessoa = self.pessoas_por_codigo.get(codigo) if codigo else None
+        num = lambda v: int(v) if v not in (None, "") and v.lstrip("-").isdigit() else None
+        liberado = ev.get("Status", "1") == "1"
+        dados = {
+            "dispositivo_id": disp,
+            "pessoa_id": pessoa["id"] if pessoa else None,
+            "codigo_usuario": codigo,
+            "nome_usuario": pessoa["nome"] if pessoa else (ev.get("CardName") or None),
+            "liberado": liberado,
+            "metodo": num(ev.get("Method")),
+            "codigo_erro": None if liberado else num(ev.get("ErrorCode")),
+            "ocorrido_em": agora_iso(),
+        }
+        for tentativa in range(3):
+            try:
+                self.sb.inserir("eventos", dados)
+                return
+            except Exception as e:
+                log.warning("Falha ao enviar acesso (tentativa %d): %s", tentativa + 1, e)
+                time.sleep(2 * (tentativa + 1))
+
+    # ---------- comandos do painel ----------
+    def atender_comandos(self):
+        ids = ",".join(self.aparelhos)
+        while True:
+            try:
+                pendentes = self.sb.listar("comandos", {
+                    "select": "id,dispositivo_id,tipo,criado_em,criado_por_nome",
+                    "status": "eq.pendente", "dispositivo_id": f"in.({ids})", "order": "id"})
+                for c in pendentes:
+                    self.executar(c)
+            except Exception as e:
+                log.warning("Falha ao buscar comandos: %s", e)
+            time.sleep(2)
+
+    def executar(self, c):
+        criado = datetime.fromisoformat(c["criado_em"].replace("Z", "+00:00"))
+        filtro = {"id": f"eq.{c['id']}", "status": "eq.pendente"}
+        if datetime.now(timezone.utc) - criado > timedelta(seconds=COMANDO_EXPIRA_S):
+            self.sb.atualizar("comandos", filtro, {
+                "status": "erro", "resposta": "expirado: o agente não estava rodando",
+                "executado_em": agora_iso()})
+            return
+        if c["tipo"] != "abrir_porta":
+            self.sb.atualizar("comandos", filtro, {"status": "erro", "resposta": "comando desconhecido"})
+            return
+        try:
+            resposta = self.aparelhos[c["dispositivo_id"]].abrir_porta()
+            status = "executado"
+            log.info("Porta aberta pelo painel (%s)", c.get("criado_por_nome") or "?")
+        except ErroAparelho as e:
+            resposta, status = str(e), "erro"
+            log.warning("Falha ao abrir porta: %s", e)
+        self.sb.atualizar("comandos", filtro, {
+            "status": status, "resposta": resposta, "executado_em": agora_iso()})
+
+    # ---------- início ----------
+    def rodar(self):
+        log.info("Agente iniciado com %d aparelho(s)", len(self.aparelhos))
+        threading.Thread(target=self.batimento, daemon=True).start()
+        time.sleep(3)  # espera o primeiro batimento para saber quem está online
+        threading.Thread(target=self.sincronizar_sempre, daemon=True).start()
+        threading.Thread(target=self.atender_comandos, daemon=True).start()
+        for disp, ap in self.aparelhos.items():
+            threading.Thread(target=self.ouvir_eventos, args=(disp, ap), daemon=True).start()
+        while True:
+            time.sleep(3600)
+
+
+def carregar_config():
+    try:
+        with open(ARQ_CONFIG, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except FileNotFoundError:
+        sys.exit("Não achei o config.json. Copie o config.exemplo.json para config.json e preencha.")
+    except json.JSONDecodeError as e:
+        sys.exit(f"O config.json tem um erro de digitação (linha {e.lineno}): {e.msg}")
+    for campo in ("supabase_url", "supabase_service_key", "aparelhos"):
+        if not cfg.get(campo) or "COLE" in str(cfg.get(campo)):
+            sys.exit(f'Preencha "{campo}" no config.json.')
+    return cfg
+
+
+def testar(cfg):
+    ok = True
+    sb = Supabase(cfg["supabase_url"], cfg["supabase_service_key"])
+    try:
+        cadastrados = {d["id"]: d["nome"] for d in sb.listar("dispositivos", {"select": "id,nome"})}
+        print(f"[OK] Supabase conectado ({len(cadastrados)} porta(s) no painel)")
+    except Exception as e:
+        print(f"[ERRO] Supabase: {e}")
+        return False
+    for a in cfg["aparelhos"]:
+        nome = cadastrados.get(a["dispositivo_id"])
+        if not nome:
+            print(f"[ERRO] {a['ip']}: o dispositivo_id {a['dispositivo_id']} não existe no painel")
+            ok = False
+            continue
+        try:
+            versao = Facial(a["ip"], a.get("usuario", "admin"), a["senha"]).versao()
+            print(f"[OK] {nome} ({a['ip']}) firmware {versao}")
+        except ErroAparelho as e:
+            print(f"[ERRO] {nome} ({a['ip']}): {e}")
+            ok = False
+    return ok
+
+
+if __name__ == "__main__":
+    config = carregar_config()
+    if "--testar" in sys.argv:
+        sys.exit(0 if testar(config) else 1)
+    configurar_log()
+    try:
+        Agente(config).rodar()
+    except KeyboardInterrupt:
+        log.info("Agente encerrado")

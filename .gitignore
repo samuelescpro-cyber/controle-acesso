@@ -1,0 +1,9 @@
+node_modules
+dist
+.env
+.env.local
+*.tsbuildinfo
+agente/config.json
+agente/estado.json
+agente/agente.log*
+__pycache__

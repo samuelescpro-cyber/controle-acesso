@@ -1,0 +1,64 @@
+export interface Local {
+  id: string;
+  nome: string;
+}
+
+export interface Dispositivo {
+  id: string;
+  local_id: string;
+  nome: string;
+  ip: string | null;
+  ativo: boolean;
+  status: string;
+  firmware: string | null;
+  ultimo_contato: string | null;
+}
+
+export interface Pessoa {
+  id: string;
+  codigo: string;
+  nome: string;
+  documento: string | null;
+  setor: string | null;
+  ativo: boolean;
+  valido_ate: string | null;
+  foto_path: string | null;
+  criado_em: string;
+  atualizado_em: string;
+}
+
+export interface Permissao {
+  pessoa_id: string;
+  dispositivo_id: string;
+}
+
+export interface Sincronizacao {
+  pessoa_codigo: string;
+  dispositivo_id: string;
+  estado: "ok" | "erro" | "removido";
+  mensagem: string | null;
+  atualizado_em: string;
+}
+
+export interface Evento {
+  id: number;
+  dispositivo_id: string | null;
+  pessoa_id: string | null;
+  codigo_usuario: string | null;
+  nome_usuario: string | null;
+  liberado: boolean;
+  metodo: number | null;
+  codigo_erro: number | null;
+  ocorrido_em: string;
+}
+
+export interface Comando {
+  id: number;
+  dispositivo_id: string;
+  tipo: string;
+  status: "pendente" | "executado" | "erro";
+  resposta: string | null;
+  criado_por_nome: string | null;
+  criado_em: string;
+  executado_em: string | null;
+}

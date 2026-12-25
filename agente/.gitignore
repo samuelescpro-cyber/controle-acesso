@@ -1,0 +1,4 @@
+config.json
+estado.json
+agente.log*
+__pycache__

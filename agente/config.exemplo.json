@@ -1,0 +1,13 @@
+{
+  "supabase_url": "https://COLE-AQUI.supabase.co",
+  "supabase_service_key": "COLE AQUI A CHAVE service_role",
+  "intervalo_sincronizacao": 30,
+  "aparelhos": [
+    {
+      "dispositivo_id": "COLE AQUI O ID DA PORTA (tela Portas do painel)",
+      "ip": "192.168.1.9",
+      "usuario": "admin",
+      "senha": "SENHA DO APARELHO"
+    }
+  ]
+}
