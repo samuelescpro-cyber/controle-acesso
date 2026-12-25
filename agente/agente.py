@@ -35,6 +35,7 @@ ARQ_CONFIG = os.path.join(PASTA, "config.json")
 ARQ_ESTADO = os.path.join(PASTA, "estado.json")
 LIMITE_FOTO = 100 * 1024          # bytes; o manual aceita até 200 KB
 VALIDADE_PADRAO = "2037-12-31 23:59:59"
+VERIFICAR_A_CADA_S = 6 * 3600     # confere de tempos em tempos se os rostos continuam no aparelho
 COMANDO_EXPIRA_S = 20             # comando de abrir porta mais velho que isso é descartado
 
 log = logging.getLogger("agente")
@@ -162,6 +163,17 @@ class Facial:
         corpo = {"FaceList": [{"UserID": user_id, "PhotoData": [base64.b64encode(jpeg).decode()]}]}
         self._comando("POST", "AccessFace.cgi?action=insertMulti", json=corpo, timeout=40)
 
+    def face_existe(self, user_id):
+        """Confere se o aparelho ainda tem o usuário E a face dele."""
+        try:
+            r = self._chamar("GET", "AccessFace.cgi?action=list", params={"UserIDList[0]": user_id})
+        except ErroAparelho as e:
+            if str(e).startswith("HTTP 400"):
+                return False
+            raise
+        tem_face = any(l.strip().endswith(f"UserID={user_id}") for l in r.text.splitlines())
+        return tem_face and self.usuario_existe(user_id)
+
     def remover(self, user_id):
         try:
             self._chamar("GET", "AccessFace.cgi?action=removeMulti", params={"UserIDList[0]": user_id})
@@ -253,6 +265,8 @@ class Agente:
         self.estado = Estado()
         self.pessoas_por_codigo = {}
         self.online = {}
+        self.verificar = set()          # aparelhos que precisam conferir os cadastros
+        self.ultima_verificacao = {}
 
     # ---------- status ----------
     def batimento(self):
@@ -263,6 +277,11 @@ class Agente:
                     dados = {"status": "online", "firmware": versao, "ultimo_contato": agora_iso()}
                     if not self.online.get(disp):
                         log.info("Aparelho %s online (%s)", ap.ip, versao)
+                        # voltou (ou o agente acabou de iniciar): o aparelho pode ter
+                        # reiniciado, então confere se os rostos continuam lá
+                        self.verificar.add(disp)
+                    elif time.time() - self.ultima_verificacao.get(disp, 0) > VERIFICAR_A_CADA_S:
+                        self.verificar.add(disp)
                     self.online[disp] = True
                 except ErroAparelho as e:
                     dados = {"status": "offline"}
@@ -314,6 +333,19 @@ class Agente:
                     desejadas[p["codigo"]] = p
 
             gravadas = self.estado.gravados(disp)
+
+            if disp in self.verificar:
+                faltando = 0
+                for codigo in [c for c in gravadas if c in desejadas]:
+                    if not ap.face_existe(codigo):
+                        gravadas[codigo] = "regravar"   # força gravar de novo abaixo
+                        faltando += 1
+                self.verificar.discard(disp)
+                self.ultima_verificacao[disp] = time.time()
+                if faltando:
+                    log.warning("[%s] %d cadastro(s) sumiram do aparelho; regravando", info["nome"], faltando)
+                else:
+                    log.info("[%s] conferido: %d cadastro(s) no aparelho", info["nome"], len(desejadas))
 
             for codigo, p in desejadas.items():
                 if gravadas.get(codigo) == p["atualizado_em"]:
