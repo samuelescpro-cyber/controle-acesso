@@ -140,6 +140,7 @@ create table if not exists public.eventos (
   liberado boolean not null,
   metodo int,
   codigo_erro int,
+  motivo text,              -- por que foi negado, em palavras
   ocorrido_em timestamptz not null default now(),
   recebido_em timestamptz not null default now(),
   rec_no bigint            -- número do registro no aparelho (evita duplicar ao recuperar)

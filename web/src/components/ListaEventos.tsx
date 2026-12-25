@@ -1,6 +1,6 @@
 import type { Dispositivo, Evento, Local } from "../lib/tipos";
 import { nomePorta } from "../lib/dados";
-import { dataHora, hora, nomeErro, nomeMetodo } from "../lib/util";
+import { dataHora, hora, motivoNegado, nomeMetodo } from "../lib/util";
 import { Vazio } from "./Ui";
 
 /** Registro no estilo do livro da portaria: uma linha pautada por passagem. */
@@ -22,7 +22,7 @@ export function ListaEventos({ eventos, dispositivos, locais, novos, vazio, soHo
               <td>
                 {e.nome_usuario
                   ? <span className="pessoa">{e.nome_usuario}</span>
-                  : <span className="sutil">{e.codigo_usuario ? `ID ${e.codigo_usuario}` : "Rosto não cadastrado"}</span>}
+                  : <span className="sutil">{e.codigo_usuario ? `ID ${e.codigo_usuario}` : "Não cadastrado"}</span>}
                 {e.codigo_usuario && e.nome_usuario && <span className="codigo-pessoa">{e.codigo_usuario}</span>}
               </td>
               <td>{nomePorta(dispositivos, locais, e.dispositivo_id)}</td>
@@ -31,7 +31,7 @@ export function ListaEventos({ eventos, dispositivos, locais, novos, vazio, soHo
                 <span className={"carimbo " + (e.liberado ? "carimbo-ok" : "carimbo-erro")}>
                   {e.liberado ? "Liberado" : "Negado"}
                 </span>
-                {!e.liberado && nomeErro(e.codigo_erro) && <span className="motivo">{nomeErro(e.codigo_erro)}</span>}
+                {!e.liberado && <span className="motivo">{motivoNegado(e)}</span>}
               </td>
             </tr>
           ))}

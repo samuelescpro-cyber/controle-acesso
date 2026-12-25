@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { nomePorta, useNovosEventos, usePortas } from "../lib/dados";
 import type { Evento } from "../lib/tipos";
-import { dataHora, nomeErro, nomeMetodo } from "../lib/util";
+import { dataHora, motivoNegado, nomeMetodo } from "../lib/util";
 import { ListaEventos } from "../components/ListaEventos";
 import { Carregando } from "../components/Ui";
 
@@ -77,7 +77,7 @@ export function Acessos() {
     for (const e of eventos) {
       linhas.push([dataHora(e.ocorrido_em), e.nome_usuario ?? "", e.codigo_usuario ?? "",
         nomePorta(dispositivos, locais, e.dispositivo_id), nomeMetodo(e.metodo),
-        e.liberado ? "Liberado" : "Negado", nomeErro(e.codigo_erro)]);
+        e.liberado ? "Liberado" : "Negado", motivoNegado(e)]);
     }
     const csv = linhas.map((l) => l.map((c) => `"${c.replace(/"/g, '""')}"`).join(";")).join("\r\n");
     const a = document.createElement("a");

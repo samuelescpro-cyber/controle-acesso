@@ -41,11 +41,23 @@ export const nomeMetodo = (m: number | null) =>
   m === null ? "—" : METODOS[m] ?? `Método ${m}`;
 
 const ERROS: Record<number, string> = {
-  16: "Sem autorização", 17: "Cartão bloqueado", 18: "Sem permissão nesta porta",
-  19: "Modo de abertura incorreto", 20: "Fora da validade",
+  16: "Sem autorização", 17: "Cadastro bloqueado no aparelho", 18: "Sem permissão nesta porta",
+  19: "Modo de abertura incorreto", 20: "Cadastro vencido",
+  21: "Antidupla passagem (não registrou a saída)", 22: "Senha de coação",
+  23: "Porta travada (modo sempre fechada)", 24: "Intertravamento: outra porta aberta",
+  26: "Aparelho em alarme", 32: "Fora do horário de acesso", 33: "Feriado: sem acesso",
+  64: "Senha errada", 66: "Digital não confere", 96: "Liberação remota não respondida",
 };
 export const nomeErro = (c: number | null) =>
   c === null || c === 0 ? "" : ERROS[c] ?? `Código ${c}`;
+
+/** Motivo do acesso negado: o texto que o agente gravou ou, nos antigos, o código do aparelho. */
+export function motivoNegado(e: { liberado: boolean; motivo?: string | null; codigo_erro: number | null; codigo_usuario?: string | null }): string {
+  if (e.liberado) return "";
+  if (e.motivo) return e.motivo;
+  if (!e.codigo_usuario) return "Usuário não cadastrado";
+  return nomeErro(e.codigo_erro) || "Negado pelo aparelho";
+}
 
 /** Reduz a foto para no máximo 800 px e devolve um JPEG. */
 export async function prepararFoto(origem: Blob): Promise<Blob> {

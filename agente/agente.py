@@ -93,8 +93,18 @@ class Supabase:
 
     def inserir_sem_repetir(self, tabela, dados, conflito):
         """Insere e ignora o que já existe (mesmo registro do aparelho enviado duas vezes)."""
-        self._req("POST", f"/rest/v1/{tabela}", params={"on_conflict": conflito}, json=dados,
-                  headers={"Prefer": "resolution=ignore-duplicates,return=minimal"})
+        try:
+            self._req("POST", f"/rest/v1/{tabela}", params={"on_conflict": conflito}, json=dados,
+                      headers={"Prefer": "resolution=ignore-duplicates,return=minimal"})
+        except Exception as e:
+            # Banco ainda sem a coluna "motivo" (migração 06 não rodada): envia sem ela
+            if "motivo" not in str(e):
+                raise
+            linhas = dados if isinstance(dados, list) else [dados]
+            sem = [{k: v for k, v in d.items() if k != "motivo"} for d in linhas]
+            self._req("POST", f"/rest/v1/{tabela}", params={"on_conflict": conflito},
+                      json=sem if isinstance(dados, list) else sem[0],
+                      headers={"Prefer": "resolution=ignore-duplicates,return=minimal"})
 
     def inserir(self, tabela, dados):
         self._req("POST", f"/rest/v1/{tabela}", json=dados, headers={"Prefer": "return=minimal"})
@@ -318,6 +328,64 @@ def janelas_do_horario(h):
     return {int(d): list(lista) for d in (h.get("dias") or [])}
 
 
+# Códigos de negação que os faciais Dahua/Intelbras mandam no campo ErrorCode
+MOTIVOS_APARELHO = {
+    0x10: "Sem autorização", 0x11: "Cadastro bloqueado no aparelho",
+    0x12: "Sem permissão nesta porta", 0x13: "Modo de abertura incorreto",
+    0x14: "Cadastro vencido", 0x15: "Antidupla passagem (não registrou a saída)",
+    0x16: "Senha de coação", 0x17: "Porta travada (modo sempre fechada)",
+    0x18: "Intertravamento: outra porta aberta", 0x19: "Cartão de ronda",
+    0x1A: "Aparelho em alarme", 0x20: "Fora do horário de acesso",
+    0x21: "Feriado: sem acesso", 0x30: "Aguardando o primeiro acesso autorizado",
+    0x40: "Senha errada", 0x41: "Tempo esgotado para digitar a senha",
+    0x42: "Digital não confere", 0x43: "Tempo esgotado para a digital",
+    0x44: "Senha errada", 0x45: "Tempo esgotado para digitar a senha",
+    0x50: "Ordem de abertura combinada errada", 0x51: "Abertura combinada: falta outra pessoa",
+    0x60: "Liberação remota não respondida", 0x61: "Liberação remota recusada",
+}
+FACE = {15, 22, 24, 25, 26, 28, 29, 34, 44}
+
+
+def minuto_do_dia(t):
+    hh, mm = str(t).split(":")[:2]
+    return int(hh) * 60 + int(mm)
+
+
+def motivo_da_negacao(ev, pessoa, porta_permitida, horario, quando):
+    """Explica em palavras por que o acesso foi negado. Junta o código do aparelho
+    com o que o sistema sabe do cadastro (porta, validade, horário)."""
+    erro = ev.get("ErrorCode")
+    erro = int(erro) if str(erro or "").isdigit() else None
+    metodo = ev.get("Method")
+    metodo = int(metodo) if str(metodo or "").isdigit() else None
+    codigo = str(ev.get("UserID") or "").strip()
+    if not codigo:
+        return "Rosto não cadastrado" if metodo in FACE or metodo is None else "Usuário não cadastrado"
+    if pessoa is None:
+        return "Usuário não cadastrado no sistema"
+    if pessoa.get("ativo") is False:
+        return "Cadastro desativado"
+    local = quando.astimezone() if quando.tzinfo else quando
+    if pessoa.get("valido_ate") and str(pessoa["valido_ate"]) < local.date().isoformat():
+        return "Cadastro vencido"
+    if porta_permitida is False:
+        return "Sem permissão nesta porta"
+    if erro in (0x20, 0x21) or (horario and erro in (None, 0, 0x10)):
+        if horario:
+            dia = (local.weekday() + 1) % 7          # domingo = 0, como no cadastro
+            if dia not in [int(d) for d in (horario.get("dias") or [])]:
+                return "Dia sem acesso"
+            agora = local.hour * 60 + local.minute
+            janelas = janelas_do_horario(horario).get(dia, [])
+            if not any(minuto_do_dia(a) <= agora <= minuto_do_dia(b) for a, b in janelas):
+                return "Fora do horário de acesso"
+        if erro in (0x20, 0x21):
+            return MOTIVOS_APARELHO[erro]
+    if erro in MOTIVOS_APARELHO:
+        return MOTIVOS_APARELHO[erro]
+    return "Negado pelo aparelho" + (f" (código {erro})" if erro else "")
+
+
 def preparar_foto(bruto):
     img = ImageOps.exif_transpose(Image.open(io.BytesIO(bruto))).convert("RGB")
     for lado in (1000, 800, 600):
@@ -405,6 +473,8 @@ class Agente:
         }
         self.estado = Estado()
         self.pessoas_por_codigo = {}
+        self.portas_da_pessoa = {}     # pessoa_id -> {dispositivo_id}
+        self.horarios = {}              # horario_id -> horário
         self.online = {}
         self.verificar = set()          # aparelhos que precisam conferir os cadastros
         self.ultima_verificacao = {}
@@ -463,6 +533,11 @@ class Agente:
             "select": "pessoa_id,dispositivo_id", "dispositivo_id": f"in.({ids})"})
 
         self.pessoas_por_codigo = {p["codigo"]: p for p in pessoas}
+        self.horarios = {h["id"]: h for h in horarios}
+        portas = {}
+        for perm in permissoes:
+            portas.setdefault(perm["pessoa_id"], set()).add(perm["dispositivo_id"])
+        self.portas_da_pessoa = portas
         por_id = {p["id"]: p for p in pessoas}
         hoje = date.today().isoformat()
         fotos = {}
@@ -567,6 +642,18 @@ class Agente:
             time.sleep(espera)
             espera = min(espera * 2, 60)
 
+    def carregar_contexto(self):
+        """Cadastros, portas e horários, para dar nome e motivo aos acessos."""
+        pessoas = self.sb.listar("pessoas", {"select": "id,codigo,nome,ativo,valido_ate,horario_id"})
+        horarios = self.sb.listar("horarios", {
+            "select": "id,dias,entrada,antecedencia_min,tolerancia_min,almoco_inicio,almoco_fim"})
+        portas = {}
+        for perm in self.sb.listar("permissoes", {"select": "pessoa_id,dispositivo_id"}):
+            portas.setdefault(perm["pessoa_id"], set()).add(perm["dispositivo_id"])
+        self.horarios = {h["id"]: h for h in horarios}
+        self.portas_da_pessoa = portas
+        self.pessoas_por_codigo = {p["codigo"]: p for p in pessoas}
+
     def linha_do_evento(self, disp, ev, quando):
         """Converte um acesso do aparelho (ao vivo ou recuperado) em linha da tabela eventos."""
         codigo = str(ev.get("UserID") or "").strip() or None
@@ -581,6 +668,11 @@ class Agente:
             "liberado": liberado,
             "metodo": num(ev.get("Method")),
             "codigo_erro": None if liberado else num(ev.get("ErrorCode")),
+            "motivo": None if liberado else motivo_da_negacao(
+                ev, pessoa,
+                (disp in self.portas_da_pessoa.get(pessoa["id"], set())) if pessoa else None,
+                self.horarios.get(pessoa.get("horario_id")) if pessoa else None,
+                datetime.fromisoformat(quando)),
             "ocorrido_em": quando,
             "rec_no": num(ev.get("RecNo")),
         }
@@ -611,9 +703,8 @@ class Agente:
     def recuperar(self, disp):
         """Busca no aparelho os acessos desde o último conferido e envia os que faltam."""
         ap = self.aparelhos[disp]
-        if not self.pessoas_por_codigo:   # agente acabou de ligar: carrega os nomes antes
-            pessoas = self.sb.listar("pessoas", {"select": "id,codigo,nome"})
-            self.pessoas_por_codigo = {p["codigo"]: p for p in pessoas}
+        if not self.pessoas_por_codigo:   # agente acabou de ligar: carrega os cadastros antes
+            self.carregar_contexto()
         desde = self.estado.valor("_registros", disp)
         inicio = (desde - 120) if desde else time.time() - RECUPERAR_PRIMEIRA_VEZ_S
         total = 0

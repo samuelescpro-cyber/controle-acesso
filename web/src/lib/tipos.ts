@@ -83,6 +83,7 @@ export interface Evento {
   liberado: boolean;
   metodo: number | null;
   codigo_erro: number | null;
+  motivo?: string | null;
   ocorrido_em: string;
 }
 
