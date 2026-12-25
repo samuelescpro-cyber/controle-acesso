@@ -327,3 +327,38 @@ label.check input { width: 17px; height: 17px; accent-color: var(--grafite); }
 .limpar { align-self: center; margin-top: 18px; }
 .dep-secao { font-size: 1.15rem; margin: 22px 0 8px; padding-bottom: 6px; border-bottom: 2px solid var(--grafite); }
 .dep-detalhe .folha-topo + .dep-secao { margin-top: 14px; }
+
+/* ---------- Usuários do aparelho ---------- */
+.lista-info { margin-bottom: 8px; }
+.livro .col-n { width: 1%; }
+.impressao-cabecalho, .impressao-rodape { display: none; }
+
+/* ---------- Impressão ---------- */
+@media print {
+  @page { size: A4; margin: 14mm 12mm 16mm; }
+  :root { background: #fff; font-size: 11pt; }
+  body { background: #fff; }
+  .lateral, .nao-imprimir, .avisos, .filtros { display: none !important; }
+  .app { display: block; }
+  .conteudo { max-width: none; padding: 0 0 8mm; }
+  .folha { border: 0; padding: 0; background: #fff; }
+  .impressao-cabecalho {
+    display: flex; gap: 18px; align-items: center; padding-bottom: 10px; margin-bottom: 12px;
+    border-bottom: 3px solid var(--mc-verde);
+  }
+  .impressao-cabecalho img { width: 130px; height: auto; }
+  .impressao-cabecalho h1 { font-size: 18pt; margin-bottom: 4px; color: var(--mc-escuro); }
+  .impressao-cabecalho p { font-size: 9.5pt; color: #333; line-height: 1.35; }
+  .livro { font-size: 9.5pt; }
+  .livro th { border-bottom: 1.5pt solid var(--mc-escuro); color: #333; padding: 4px 6px; }
+  .livro td { padding: 4px 6px; border-bottom: .5pt solid #bbb; }
+  .livro thead { display: table-header-group; }   /* repete o cabeçalho em cada página */
+  .livro tr { break-inside: avoid; }
+  .livro tr:nth-child(even) td { background: #f3f6f4; }
+  .livro tr.negado td:first-child { box-shadow: none; border-left: 2pt solid var(--vermelho); }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .impressao-rodape {
+    display: block; position: fixed; bottom: 0; left: 0; right: 0; background: #fff;
+    font-size: 8pt; color: #666; border-top: .5pt solid #bbb; padding-top: 3px;
+  }
+}

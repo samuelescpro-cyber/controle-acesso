@@ -7,6 +7,7 @@ const MENU = [
   { para: "/acessos", rotulo: "Lista de acessos" },
   { para: "/funcionarios", rotulo: "Funcionários" },
   { para: "/departamentos", rotulo: "Departamentos" },
+  { para: "/usuarios-aparelho", rotulo: "Usuários do aparelho" },
   { para: "/portas", rotulo: "Portas" },
 ];
 

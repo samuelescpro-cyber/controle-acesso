@@ -17,6 +17,7 @@ Uso:
 """
 import base64
 import io
+import re
 import json
 import logging
 import os
@@ -35,7 +36,8 @@ ARQ_CONFIG = os.path.join(PASTA, "config.json")
 ARQ_ESTADO = os.path.join(PASTA, "estado.json")
 LIMITE_FOTO = 100 * 1024          # bytes; o manual aceita até 200 KB
 VALIDADE_PADRAO = "2037-12-31 23:59:59"
-VERIFICAR_A_CADA_S = 6 * 3600     # confere de tempos em tempos se os rostos continuam no aparelho
+VERIFICAR_A_CADA_S = 6 * 3600
+LISTA_A_CADA_S = 30 * 60          # relê a lista de usuários de cada aparelho     # confere de tempos em tempos se os rostos continuam no aparelho
 COMANDO_EXPIRA_S = 20             # comando de abrir porta mais velho que isso é descartado
 
 log = logging.getLogger("agente")
@@ -91,6 +93,9 @@ class Supabase:
     def atualizar(self, tabela, filtros, dados):
         self._req("PATCH", f"/rest/v1/{tabela}", params=filtros, json=dados,
                   headers={"Prefer": "return=minimal"})
+
+    def apagar(self, tabela, filtros):
+        self._req("DELETE", f"/rest/v1/{tabela}", params=filtros, headers={"Prefer": "return=minimal"})
 
     def gravar(self, tabela, dados, conflito):
         self._req("POST", f"/rest/v1/{tabela}", params={"on_conflict": conflito}, json=dados,
@@ -185,6 +190,29 @@ class Facial:
             if self.usuario_existe(user_id):
                 raise
 
+    def listar_usuarios(self):
+        """Lê todos os usuários gravados no aparelho, inclusive os cadastrados pela tela dele."""
+        r = self._chamar("GET", "AccessUser.cgi?action=startFind")
+        busca = _ler_resposta(r.text)
+        token, total = busca.get("Token"), int(busca.get("Total") or 0)
+        if token is None:
+            raise ErroAparelho("o aparelho não iniciou a busca de usuários")
+        usuarios = []
+        try:
+            while len(usuarios) < total:
+                r = self._chamar("GET", "AccessUser.cgi?action=doFind",
+                                 params={"Token": token, "Offset": len(usuarios), "Count": 50})
+                parte = _ler_lista(r.text)
+                if not parte:
+                    break
+                usuarios += parte
+        finally:
+            try:
+                self._chamar("GET", "AccessUser.cgi?action=stopFind", params={"Token": token})
+            except ErroAparelho:
+                pass
+        return usuarios
+
     def abrir_porta(self):
         """No firmware antigo o aparelho abre mas pode não responder. Tempo esgotado = enviado."""
         try:
@@ -208,6 +236,31 @@ class Facial:
                 elif atual and linha.startswith("--"):
                     yield atual
                     atual = {}
+
+
+def _ler_resposta(texto):
+    """Respostas do aparelho vêm em JSON ou em linhas chave=valor, conforme o firmware."""
+    try:
+        return json.loads(texto)
+    except ValueError:
+        return dict(l.strip().split("=", 1) for l in texto.splitlines() if "=" in l)
+
+
+def _ler_lista(texto):
+    """Lista de usuários do doFind, em JSON ({"Info": [...]}) ou chave=valor (Info[0].UserID=...)."""
+    try:
+        dados = json.loads(texto)
+        for chave in ("Info", "info", "Users", "UserList"):
+            if isinstance(dados.get(chave), list):
+                return dados[chave]
+        return []
+    except ValueError:
+        itens = {}
+        for l in texto.splitlines():
+            m = re.match(r"^\s*\w+\[(\d+)\]\.(\w+)(?:\[\d+\])?=(.*)$", l)
+            if m:
+                itens.setdefault(int(m.group(1)), {}).setdefault(m.group(2), m.group(3).strip().strip('"'))
+        return [itens[i] for i in sorted(itens)]
 
 
 def preparar_foto(bruto):
@@ -267,6 +320,7 @@ class Agente:
         self.online = {}
         self.verificar = set()          # aparelhos que precisam conferir os cadastros
         self.ultima_verificacao = {}
+        self.ultima_lista = {}
 
     # ---------- status ----------
     def batimento(self):
@@ -444,6 +498,15 @@ class Agente:
                 "status": "erro", "resposta": "expirado: o agente não estava rodando",
                 "executado_em": agora_iso()})
             return
+        if c["tipo"] == "listar_usuarios":
+            try:
+                n = self.publicar_lista(c["dispositivo_id"])
+                resposta, status = f"{n} usuário(s) lidos do aparelho", "executado"
+            except Exception as e:
+                resposta, status = str(e), "erro"
+            self.sb.atualizar("comandos", filtro, {
+                "status": status, "resposta": resposta, "executado_em": agora_iso()})
+            return
         if c["tipo"] != "abrir_porta":
             self.sb.atualizar("comandos", filtro, {"status": "erro", "resposta": "comando desconhecido"})
             return
@@ -457,6 +520,45 @@ class Agente:
         self.sb.atualizar("comandos", filtro, {
             "status": status, "resposta": resposta, "executado_em": agora_iso()})
 
+    # ---------- lista de usuários do aparelho ----------
+    def publicar_lista(self, disp):
+        """Lê a lista completa do aparelho e substitui a cópia guardada no Supabase."""
+        ap = self.aparelhos[disp]
+        usuarios = ap.listar_usuarios()
+        gravados = self.estado.gravados(disp)
+        agora = agora_iso()
+        linhas = []
+        for u in usuarios:
+            uid = str(u.get("UserID", "")).strip()
+            if not uid:
+                continue
+            num = lambda v: int(v) if str(v).lstrip("-").isdigit() else None
+            linhas.append({
+                "dispositivo_id": disp, "user_id": uid, "nome": u.get("UserName") or None,
+                "tipo": num(u.get("UserType")), "situacao": num(u.get("UserStatus")),
+                "autoridade": num(u.get("Authority")),
+                "valido_de": u.get("ValidFrom") or None, "valido_ate": u.get("ValidTo") or None,
+                "do_sistema": uid in gravados or uid in self.pessoas_por_codigo, "atualizado_em": agora,
+            })
+        self.sb.apagar("usuarios_aparelho", {"dispositivo_id": f"eq.{disp}"})
+        for i in range(0, len(linhas), 500):
+            self.sb.inserir("usuarios_aparelho", linhas[i:i + 500])
+        self.sb.atualizar("dispositivos", {"id": f"eq.{disp}"}, {"lista_usuarios_em": agora})
+        self.ultima_lista[disp] = time.time()
+        log.info("Lista de usuários de %s publicada (%d)", ap.ip, len(linhas))
+        return len(linhas)
+
+    def listas_sempre(self):
+        while True:
+            for disp in self.aparelhos:
+                if self.online.get(disp) and time.time() - self.ultima_lista.get(disp, 0) > LISTA_A_CADA_S:
+                    try:
+                        self.publicar_lista(disp)
+                    except Exception as e:
+                        log.warning("Não consegui ler a lista de usuários de %s: %s", self.aparelhos[disp].ip, e)
+                        self.ultima_lista[disp] = time.time() - LISTA_A_CADA_S + 300  # tenta de novo em 5 min
+            time.sleep(60)
+
     # ---------- início ----------
     def rodar(self):
         log.info("Agente iniciado com %d aparelho(s)", len(self.aparelhos))
@@ -464,6 +566,7 @@ class Agente:
         time.sleep(3)  # espera o primeiro batimento para saber quem está online
         threading.Thread(target=self.sincronizar_sempre, daemon=True).start()
         threading.Thread(target=self.atender_comandos, daemon=True).start()
+        threading.Thread(target=self.listas_sempre, daemon=True).start()
         for disp, ap in self.aparelhos.items():
             threading.Thread(target=self.ouvir_eventos, args=(disp, ap), daemon=True).start()
         while True:

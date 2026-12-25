@@ -12,6 +12,20 @@ export interface Dispositivo {
   status: string;
   firmware: string | null;
   ultimo_contato: string | null;
+  lista_usuarios_em?: string | null;
+}
+
+export interface UsuarioAparelho {
+  dispositivo_id: string;
+  user_id: string;
+  nome: string | null;
+  tipo: number | null;
+  situacao: number | null;
+  autoridade: number | null;
+  valido_de: string | null;
+  valido_ate: string | null;
+  do_sistema: boolean;
+  atualizado_em: string;
 }
 
 export interface Departamento {

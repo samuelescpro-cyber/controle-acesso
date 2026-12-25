@@ -52,6 +52,7 @@ create table if not exists public.dispositivos (
   status text not null default 'desconhecido',  -- online | offline | desconhecido
   firmware text,
   ultimo_contato timestamptz,
+  lista_usuarios_em timestamptz,
   criado_em timestamptz not null default now()
 );
 
@@ -123,7 +124,22 @@ create table if not exists public.eventos (
 create index if not exists eventos_ocorrido_idx on public.eventos (ocorrido_em desc);
 create index if not exists eventos_dispositivo_idx on public.eventos (dispositivo_id, ocorrido_em desc);
 
--- ---------- Comandos (abrir porta etc.) ----------
+-- ---------- Cópia da lista de usuários de cada aparelho (preenchida pelo agente) ----------
+create table if not exists public.usuarios_aparelho (
+  dispositivo_id uuid not null references public.dispositivos (id) on delete cascade,
+  user_id text not null,
+  nome text,
+  tipo int,
+  situacao int,
+  autoridade int,
+  valido_de text,
+  valido_ate text,
+  do_sistema boolean not null default false,
+  atualizado_em timestamptz not null default now(),
+  primary key (dispositivo_id, user_id)
+);
+
+-- ---------- Comandos (abrir porta, ler lista de usuários) ----------
 create table if not exists public.comandos (
   id bigint generated always as identity primary key,
   dispositivo_id uuid not null references public.dispositivos (id) on delete cascade,
@@ -145,7 +161,7 @@ do $$
 declare t text;
 begin
   foreach t in array array['perfis','locais','dispositivos','departamentos','pessoas','permissoes',
-                           'sincronizacao','eventos','comandos'] loop
+                           'sincronizacao','eventos','comandos','usuarios_aparelho'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists operadores_tudo on public.%I', t);
     execute format('create policy operadores_tudo on public.%I for all to authenticated
