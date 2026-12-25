@@ -9,6 +9,7 @@ import { Funcionarios } from "./pages/Funcionarios";
 import { Portas } from "./pages/Portas";
 import { Acessos } from "./pages/Acessos";
 import { Departamentos } from "./pages/Departamentos";
+import { Horarios } from "./pages/Horarios";
 import { UsuariosAparelho } from "./pages/UsuariosAparelho";
 
 function Rotas() {
@@ -23,6 +24,7 @@ function Rotas() {
         <Route path="portas" element={<Portas />} />
         <Route path="acessos" element={<Acessos />} />
         <Route path="departamentos" element={<Departamentos />} />
+        <Route path="horarios" element={<Horarios />} />
         <Route path="usuarios-aparelho" element={<UsuariosAparelho />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>

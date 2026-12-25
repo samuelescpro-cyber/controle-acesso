@@ -152,10 +152,10 @@ class Facial:
             raise
         return any(l.strip().endswith(f"UserID={user_id}") for l in r.text.splitlines())
 
-    def gravar_usuario(self, user_id, nome, valido_ate):
+    def gravar_usuario(self, user_id, nome, valido_ate, faixa=255):
         corpo = {"UserList": [{
             "UserID": user_id, "UserName": nome[:30], "UserType": 0, "UserStatus": 0,
-            "Authority": 2, "Doors": [0], "TimeSections": [255],
+            "Authority": 2, "Doors": [0], "TimeSections": [faixa],   # 255 = sem restrição
             "ValidFrom": "2020-01-01 00:00:00", "ValidTo": valido_ate,
         }]}
         self._comando("POST", "AccessUser.cgi?action=insertMulti", json=corpo)
@@ -167,6 +167,21 @@ class Facial:
             pass
         corpo = {"FaceList": [{"UserID": user_id, "PhotoData": [base64.b64encode(jpeg).decode()]}]}
         self._comando("POST", "AccessFace.cgi?action=insertMulti", json=corpo, timeout=40)
+
+    def gravar_horario(self, indice, nome, janelas):
+        """Grava uma faixa de horário (AccessTimeSchedule) no aparelho.
+        janelas: {dia 0-6 (domingo=0): [("06:30", "07:30"), ...]}; até 6 por dia."""
+        base = f"AccessTimeSchedule[{indice}]"
+        params = {f"{base}.Name": nome[:60], f"{base}.Enable": "true"}
+        for dia in range(8):   # 0-6 = domingo a sábado, 7 = feriado (sem acesso)
+            lista = janelas.get(dia, [])[:6]
+            for k in range(6):
+                if k < len(lista):
+                    ini, fim = lista[k]
+                    params[f"{base}.TimeSchedule[{dia}][{k}]"] = f"1 {ini}:00-{fim}:00"
+                else:
+                    params[f"{base}.TimeSchedule[{dia}][{k}]"] = "0 00:00:00-00:00:00"
+        self._comando("GET", "configManager.cgi?action=setConfig", params=params)
 
     def face_existe(self, user_id):
         """Confere se o aparelho ainda tem o usuário E a face dele."""
@@ -263,6 +278,21 @@ def _ler_lista(texto):
         return [itens[i] for i in sorted(itens)]
 
 
+def janelas_do_horario(h):
+    """Janelas em que o rosto abre a porta: chegada (antecedência até início + tolerância)
+    e volta do almoço. Devolve {dia: [("HH:MM", "HH:MM"), ...]} com domingo = 0."""
+    def minutos(t):
+        hh, mm = str(t).split(":")[:2]
+        return int(hh) * 60 + int(mm)
+    fmt = lambda m: f"{m // 60:02d}:{m % 60:02d}"
+    entrada = minutos(h["entrada"])
+    lista = [(fmt(max(0, entrada - int(h.get("antecedencia_min") or 0))),
+              fmt(min(23 * 60 + 59, entrada + int(h.get("tolerancia_min") or 0))))]
+    if h.get("almoco_inicio") and h.get("almoco_fim"):
+        lista.append((fmt(minutos(h["almoco_inicio"])), fmt(minutos(h["almoco_fim"]))))
+    return {int(d): list(lista) for d in (h.get("dias") or [])}
+
+
 def preparar_foto(bruto):
     img = ImageOps.exif_transpose(Image.open(io.BytesIO(bruto))).convert("RGB")
     for lado in (1000, 800, 600):
@@ -291,13 +321,34 @@ class Estado:
         with self.trava:
             return dict(self.dados.get(disp, {}))
 
-    def marcar(self, disp, codigo, versao):
+    def horario_gravado(self, disp, hid):
         with self.trava:
-            itens = self.dados.setdefault(disp, {})
-            if versao is None:
-                itens.pop(codigo, None)
+            return self.dados.get("_horarios", {}).get(disp, {}).get(hid)
+
+    def marcar_horario(self, disp, hid, versao):
+        self.marcar("_horarios", disp, None, sub=(hid, versao))
+
+    def esquecer_horarios(self, disp):
+        self.marcar("_horarios", disp, None, sub=("*", None))
+
+    def marcar(self, disp, codigo, versao, sub=None):
+        with self.trava:
+            if sub:   # horários: dados["_horarios"][aparelho][horario] = versão
+                aparelho = codigo or ""
+                itens = self.dados.setdefault("_horarios", {}).setdefault(aparelho, {})
+                hid, v = sub
+                if hid == "*":
+                    itens.clear()
+                elif v is None:
+                    itens.pop(hid, None)
+                else:
+                    itens[hid] = v
             else:
-                itens[codigo] = versao
+                itens = self.dados.setdefault(disp, {})
+                if versao is None:
+                    itens.pop(codigo, None)
+                else:
+                    itens[codigo] = versao
             tmp = ARQ_ESTADO + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.dados, f, indent=1)
@@ -362,7 +413,11 @@ class Agente:
         dispositivos = {d["id"]: d for d in self.sb.listar(
             "dispositivos", {"select": "id,nome,ativo", "id": f"in.({ids})"})}
         pessoas = self.sb.listar("pessoas", {
-            "select": "id,codigo,nome,ativo,valido_ate,foto_path,atualizado_em"})
+            "select": "id,codigo,nome,ativo,valido_ate,foto_path,horario_id,atualizado_em"})
+        horarios = self.sb.listar("horarios", {
+            "select": "id,nome,indice,dias,entrada,antecedencia_min,tolerancia_min,"
+                      "almoco_inicio,almoco_fim,atualizado_em"})
+        faixa_do_horario = {h["id"]: h["indice"] for h in horarios}
         permissoes = self.sb.listar("permissoes", {
             "select": "pessoa_id,dispositivo_id", "dispositivo_id": f"in.({ids})"})
 
@@ -388,6 +443,21 @@ class Agente:
 
             gravadas = self.estado.gravados(disp)
 
+            # Horários primeiro: a pessoa só pode apontar para uma faixa que já existe no aparelho
+            if disp in self.verificar:
+                self.estado.esquecer_horarios(disp)
+            horario_falhou = set()
+            for h in horarios:
+                if self.estado.horario_gravado(disp, h["id"]) == h["atualizado_em"]:
+                    continue
+                try:
+                    ap.gravar_horario(h["indice"], h["nome"], janelas_do_horario(h))
+                    self.estado.marcar_horario(disp, h["id"], h["atualizado_em"])
+                    log.info("[%s] horário gravado: %s", info["nome"], h["nome"])
+                except Exception as e:
+                    horario_falhou.add(h["id"])
+                    log.warning("[%s] erro ao gravar o horário %s: %s", info["nome"], h["nome"], e)
+
             if disp in self.verificar:
                 faltando = 0
                 for codigo in [c for c in gravadas if c in desejadas]:
@@ -405,12 +475,15 @@ class Agente:
                 if gravadas.get(codigo) == p["atualizado_em"]:
                     continue
                 try:
+                    if p.get("horario_id") in horario_falhou:
+                        raise ErroAparelho("o horário desta pessoa não foi gravado no aparelho")
                     if codigo not in gravadas and ap.usuario_existe(codigo):
                         raise ErroAparelho(f"o ID {codigo} já existe no aparelho com outro cadastro")
                     if p["foto_path"] not in fotos:
                         fotos[p["foto_path"]] = preparar_foto(self.sb.baixar_foto(p["foto_path"]))
                     validade = f'{p["valido_ate"]} 23:59:59' if p["valido_ate"] else VALIDADE_PADRAO
-                    ap.gravar_usuario(codigo, p["nome"], validade)
+                    faixa = faixa_do_horario.get(p.get("horario_id"), 255)   # 255 = acesso total
+                    ap.gravar_usuario(codigo, p["nome"], validade, faixa)
                     ap.gravar_face(codigo, fotos[p["foto_path"]])
                     self.estado.marcar(disp, codigo, p["atualizado_em"])
                     self.informar(codigo, disp, "ok", None)

@@ -3,7 +3,8 @@ import { useSearchParams } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { buscarTodos, usePortas } from "../lib/dados";
 import { useSessao } from "../components/Sessao";
-import type { Departamento, Dispositivo, Local, Pessoa, Permissao, Sincronizacao } from "../lib/tipos";
+import type { Departamento, Dispositivo, Horario, Local, Pessoa, Permissao, Sincronizacao } from "../lib/tipos";
+import { textoDias, textoJanelas } from "../lib/horarios";
 import { prepararFoto, tempoDesde } from "../lib/util";
 import { Avatar, Carregando, Modal, useAvisos, Vazio } from "../components/Ui";
 import { Camera } from "../components/Camera";
@@ -44,17 +45,20 @@ export function Funcionarios() {
   const [situacao, setSituacao] = useState("ativos");
   const [editando, setEditando] = useState<Pessoa | "nova" | null>(null);
   const [departamentos, setDepartamentos] = useState<Departamento[]>([]);
+  const [horarios, setHorarios] = useState<Horario[]>([]);
   const [filtroDep, setFiltroDep] = useState("");
   const [params, setParams] = useSearchParams();
 
   const recarregar = useCallback(async () => {
     try {
-      const [p, pe, s, d] = await Promise.all([
+      const [p, pe, s, d, h] = await Promise.all([
         buscarTodos<Pessoa>("pessoas"),
         buscarTodos<Permissao>("permissoes", "pessoa_id,dispositivo_id"),
         buscarTodos<Sincronizacao>("sincronizacao"),
         buscarTodos<Departamento>("departamentos", "id,nome"),
+        buscarTodos<Horario>("horarios"),
       ]);
+      setHorarios(h.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR")));
       d.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
       setDepartamentos(d);
       p.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
@@ -142,7 +146,7 @@ export function Funcionarios() {
         ) : (
           <div className="tabela-envolve">
             <table className="livro clicavel">
-              <thead><tr><th></th><th>Nome</th><th>ID</th><th>Departamento</th><th>Acesso até</th><th>Nos aparelhos</th></tr></thead>
+              <thead><tr><th></th><th>Nome</th><th>ID</th><th>Departamento</th><th>Horário</th><th>Acesso até</th><th>Nos aparelhos</th></tr></thead>
               <tbody>
                 {visiveis.map((p) => {
                   const r = resumoSync(p, portasDe.get(p.id) ?? [], sync, dispositivos);
@@ -152,6 +156,7 @@ export function Funcionarios() {
                       <td><b>{p.nome}</b></td>
                       <td className="num">{p.codigo}</td>
                       <td>{p.departamento_id ? nomeDep.get(p.departamento_id) : <span className="sutil">Sem departamento</span>}</td>
+                      <td>{p.horario_id ? horarios.find((h) => h.id === p.horario_id)?.nome : <span className="acesso-total">Acesso total</span>}</td>
                       <td>{p.valido_ate ? new Date(p.valido_ate + "T12:00").toLocaleDateString("pt-BR") : "Sem limite"}</td>
                       <td><span className={"selo " + r.classe} title={r.titulo}>{r.texto}</span></td>
                     </tr>
@@ -166,16 +171,16 @@ export function Funcionarios() {
       {editando && (
         <FormPessoa pessoa={editando === "nova" ? null : editando} locais={locais} dispositivos={dispositivos}
           portasAtuais={editando === "nova" ? [] : portasDe.get(editando.id) ?? []} sync={sync}
-          departamentos={departamentos}
+          departamentos={departamentos} horarios={horarios}
           aoFechar={() => setEditando(null)} aoSalvar={() => { setEditando(null); recarregar(); }} />
       )}
     </>
   );
 }
 
-function FormPessoa({ pessoa, locais, dispositivos, portasAtuais, sync, departamentos, aoFechar, aoSalvar }: {
+function FormPessoa({ pessoa, locais, dispositivos, portasAtuais, sync, departamentos, horarios, aoFechar, aoSalvar }: {
   pessoa: Pessoa | null; locais: Local[]; dispositivos: Dispositivo[]; portasAtuais: string[];
-  departamentos: Departamento[];
+  departamentos: Departamento[]; horarios: Horario[];
   sync: Map<string, Sincronizacao>; aoFechar: () => void; aoSalvar: () => void;
 }) {
   const avisar = useAvisos();
@@ -183,6 +188,8 @@ function FormPessoa({ pessoa, locais, dispositivos, portasAtuais, sync, departam
   const [nome, setNome] = useState(pessoa?.nome ?? "");
   const [documento, setDocumento] = useState(pessoa?.documento ?? "");
   const [departamentoId, setDepartamentoId] = useState(pessoa?.departamento_id ?? "");
+  const [horarioId, setHorarioId] = useState(pessoa?.horario_id ?? "");
+  const horarioEscolhido = horarios.find((h) => h.id === horarioId);
   const [validoAte, setValidoAte] = useState(pessoa?.valido_ate ?? "");
   const [ativo, setAtivo] = useState(pessoa?.ativo ?? true);
   const [portas, setPortas] = useState<Set<string>>(new Set(portasAtuais));
@@ -217,7 +224,7 @@ function FormPessoa({ pessoa, locais, dispositivos, portasAtuais, sync, departam
     setSalvando(true);
     try {
       const dados = {
-        nome: nome.trim(), documento: documento.trim() || null, departamento_id: departamentoId || null,
+        nome: nome.trim(), documento: documento.trim() || null, departamento_id: departamentoId || null, horario_id: horarioId || null,
         valido_ate: validoAte || null, ativo,
       };
       let atual: Pessoa;
@@ -297,6 +304,17 @@ function FormPessoa({ pessoa, locais, dispositivos, portasAtuais, sync, departam
                 <option value="">Sem departamento</option>
                 {departamentos.map((d) => <option key={d.id} value={d.id}>{d.nome}</option>)}
               </select>
+            </label>
+            <label className="largura-total">Horário de acesso
+              <select value={horarioId} onChange={(e) => setHorarioId(e.target.value)}>
+                <option value="">Acesso total (sem restrição de horário)</option>
+                {horarios.map((h) => <option key={h.id} value={h.id}>{h.nome}</option>)}
+              </select>
+              <span className="explica-horario">
+                {horarioEscolhido
+                  ? <>O rosto abre a porta de {textoDias(horarioEscolhido.dias)} {textoJanelas(horarioEscolhido)}. Fora disso, a entrada é negada.</>
+                  : <>Entra a qualquer hora, todos os dias. Indicado para gerência, diretoria e motoristas.</>}
+              </span>
             </label>
             <label>Matrícula / documento<input value={documento} onChange={(e) => setDocumento(e.target.value)} /></label>
             <label><span>Válido até <span className="sutil">(vazio = sem limite)</span></span>

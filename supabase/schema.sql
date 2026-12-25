@@ -63,6 +63,23 @@ create table if not exists public.departamentos (
   criado_em timestamptz not null default now()
 );
 
+-- ---------- Horários de acesso (viram faixas de horário nos aparelhos) ----------
+create sequence if not exists public.horario_indice_seq start 1 maxvalue 120;
+create table if not exists public.horarios (
+  id uuid primary key default gen_random_uuid(),
+  nome text not null unique,
+  indice int not null unique default nextval('public.horario_indice_seq'),
+  dias int[] not null default '{1,2,3,4,5}',
+  entrada time not null,
+  saida time,
+  antecedencia_min int not null default 60,
+  tolerancia_min int not null default 0,
+  almoco_inicio time,
+  almoco_fim time,
+  criado_em timestamptz not null default now(),
+  atualizado_em timestamptz not null default now()
+);
+
 -- ---------- Funcionários ----------
 create sequence if not exists public.codigo_pessoa_seq start 100001;
 
@@ -73,6 +90,7 @@ create table if not exists public.pessoas (
   documento text,
   setor text,
   departamento_id uuid references public.departamentos (id) on delete set null,
+  horario_id uuid references public.horarios (id) on delete set null,   -- vazio = acesso total
   ativo boolean not null default true,
   valido_ate date,
   foto_path text,
@@ -87,7 +105,11 @@ begin new.atualizado_em = now(); return new; end $$;
 
 drop trigger if exists pessoas_atualizado on public.pessoas;
 create trigger pessoas_atualizado
-  before update of codigo, nome, ativo, valido_ate, foto_path on public.pessoas
+  before update of codigo, nome, ativo, valido_ate, foto_path, horario_id on public.pessoas
+  for each row execute function public.marcar_atualizado();
+
+drop trigger if exists horarios_atualizado on public.horarios;
+create trigger horarios_atualizado before update on public.horarios
   for each row execute function public.marcar_atualizado();
 
 -- Quais portas cada pessoa pode abrir
@@ -160,7 +182,7 @@ create index if not exists comandos_pendentes_idx on public.comandos (status, cr
 do $$
 declare t text;
 begin
-  foreach t in array array['perfis','locais','dispositivos','departamentos','pessoas','permissoes',
+  foreach t in array array['perfis','locais','dispositivos','departamentos','horarios','pessoas','permissoes',
                            'sincronizacao','eventos','comandos','usuarios_aparelho'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists operadores_tudo on public.%I', t);

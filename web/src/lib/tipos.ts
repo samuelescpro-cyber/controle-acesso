@@ -33,6 +33,19 @@ export interface Departamento {
   nome: string;
 }
 
+export interface Horario {
+  id: string;
+  nome: string;
+  indice: number;
+  dias: number[];
+  entrada: string;
+  saida: string | null;
+  antecedencia_min: number;
+  tolerancia_min: number;
+  almoco_inicio: string | null;
+  almoco_fim: string | null;
+}
+
 export interface Pessoa {
   id: string;
   codigo: string;
@@ -40,6 +53,7 @@ export interface Pessoa {
   documento: string | null;
   setor: string | null;
   departamento_id: string | null;
+  horario_id?: string | null;
   ativo: boolean;
   valido_ate: string | null;
   foto_path: string | null;
