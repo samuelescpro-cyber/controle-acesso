@@ -1,38 +1,74 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { supabase } from "../lib/supabase";
-import { useNovosEventos, usePortas } from "../lib/dados";
-import type { Evento } from "../lib/tipos";
+import { buscarTodos, nomePorta, useNovosEventos, usePortas } from "../lib/dados";
+import type { Departamento, Evento, Pessoa } from "../lib/tipos";
 import { estaOnline, inicioDoDia, tempoDesde } from "../lib/util";
 import { ListaEventos } from "../components/ListaEventos";
 import { Carregando } from "../components/Ui";
 
 const plural = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
+const MOSTRAR = 60;
+
+/** Todas as passagens de hoje, em partes de 1.000. */
+async function eventosDeHoje(): Promise<Evento[]> {
+  const hoje = inicioDoDia();
+  const tudo: Evento[] = [];
+  for (let de = 0; de < 10000; de += 1000) {
+    const { data } = await supabase.from("eventos").select("*").gte("ocorrido_em", hoje)
+      .order("ocorrido_em", { ascending: false }).range(de, de + 999);
+    tudo.push(...(data ?? []));
+    if (!data || data.length < 1000) break;
+  }
+  return tudo;
+}
 
 export function Painel() {
   const { locais, dispositivos, carregando } = usePortas();
   const [eventos, setEventos] = useState<Evento[]>([]);
   const [novos, setNovos] = useState<Set<number>>(new Set());
-  const [cont, setCont] = useState({ pessoas: 0, liberados: 0, negados: 0 });
+  const [pessoas, setPessoas] = useState<Pessoa[]>([]);
+  const [departamentos, setDepartamentos] = useState<Departamento[]>([]);
+  const [filtro, setFiltro] = useState({ resultado: "", porta: "", dep: "", busca: "" });
+  const [mostrar, setMostrar] = useState(MOSTRAR);
 
   useEffect(() => {
-    const hoje = inicioDoDia();
     Promise.all([
-      supabase.from("pessoas").select("id", { count: "exact", head: true }).eq("ativo", true),
-      supabase.from("eventos").select("id", { count: "exact", head: true }).gte("ocorrido_em", hoje).eq("liberado", true),
-      supabase.from("eventos").select("id", { count: "exact", head: true }).gte("ocorrido_em", hoje).eq("liberado", false),
-      supabase.from("eventos").select("*").gte("ocorrido_em", hoje).order("ocorrido_em", { ascending: false }).limit(25),
-    ]).then(([p, l, n, e]) => {
-      setCont({ pessoas: p.count ?? 0, liberados: l.count ?? 0, negados: n.count ?? 0 });
-      setEventos(e.data ?? []);
+      eventosDeHoje(),
+      buscarTodos<Pessoa>("pessoas", "id,ativo,departamento_id"),
+      buscarTodos<Departamento>("departamentos", "id,nome"),
+    ]).then(([e, p, d]) => {
+      setEventos(e);
+      setPessoas(p);
+      setDepartamentos(d.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR")));
     });
   }, []);
 
   useNovosEventos(useCallback((e: Evento) => {
-    setEventos((lista) => [e, ...lista].slice(0, 25));
+    setEventos((lista) => [e, ...lista]);
     setNovos((s) => new Set(s).add(e.id));
-    setCont((c) => e.liberado ? { ...c, liberados: c.liberados + 1 } : { ...c, negados: c.negados + 1 });
   }, []));
+
+  const depDaPessoa = useMemo(() => new Map(pessoas.map((p) => [p.id, p.departamento_id])), [pessoas]);
+  const liberados = eventos.filter((e) => e.liberado).length;
+  const negados = eventos.length - liberados;
+  const ativosPessoas = pessoas.filter((p) => p.ativo).length;
+
+  const filtrados = eventos.filter((e) => {
+    if (filtro.resultado && e.liberado !== (filtro.resultado === "liberado")) return false;
+    if (filtro.porta && e.dispositivo_id !== filtro.porta) return false;
+    if (filtro.dep) {
+      const dep = e.pessoa_id ? depDaPessoa.get(e.pessoa_id) ?? null : null;
+      if (filtro.dep === "sem" ? !!dep || !e.pessoa_id : dep !== filtro.dep) return false;
+    }
+    const b = filtro.busca.trim().toLowerCase();
+    return !b || `${e.nome_usuario ?? ""} ${e.codigo_usuario ?? ""}`.toLowerCase().includes(b);
+  });
+  const temFiltro = Object.values(filtro).some(Boolean);
+  const muda = (campo: keyof typeof filtro) => (ev: { target: { value: string } }) => {
+    setFiltro((f) => ({ ...f, [campo]: ev.target.value }));
+    setMostrar(MOSTRAR);
+  };
 
   const ativas = dispositivos.filter((d) => d.ativo);
   const online = ativas.filter((d) => estaOnline(d)).length;
@@ -48,14 +84,14 @@ export function Painel() {
       </div>
 
       <p className="resumo">
-        <Link to="/acessos?resultado=liberado"><b>{plural(cont.liberados, "entrada liberada", "entradas liberadas")}</b></Link>
+        <Link to="/acessos?resultado=liberado"><b>{plural(liberados, "entrada liberada", "entradas liberadas")}</b></Link>
         {", "}
-        <Link to="/acessos?resultado=negado" className={cont.negados ? "tem-negado" : undefined}>
-          <b>{plural(cont.negados, "negada", "negadas")}</b>
+        <Link to="/acessos?resultado=negado" className={negados ? "tem-negado" : undefined}>
+          <b>{plural(negados, "negada", "negadas")}</b>
         </Link>
         {". "}
         {carregando ? "…" : <><b>{online} de {ativas.length}</b> portas respondendo. </>}
-        <Link to="/funcionarios"><b>{plural(cont.pessoas, "funcionário ativo", "funcionários ativos")}</b></Link>.
+        <Link to="/funcionarios"><b>{plural(ativosPessoas, "funcionário ativo", "funcionários ativos")}</b></Link>.
       </p>
 
       <div className="painel-grade">
@@ -64,9 +100,50 @@ export function Painel() {
             <h2>Passagens de hoje</h2>
             <Link to="/acessos" className="btn-link">Abrir livro completo</Link>
           </div>
-          {carregando ? <Carregando /> :
-            <ListaEventos eventos={eventos} dispositivos={dispositivos} locais={locais} novos={novos} soHora
-              vazio="Ninguém passou pelas portas hoje ainda. Cada passagem aparece aqui no momento em que acontece." />}
+          <div className="filtros filtros-dentro">
+            <div className="segmentos" role="group" aria-label="Resultado">
+              {[["", "Todas"], ["liberado", "Liberadas"], ["negado", "Negadas"]].map(([v, r]) => (
+                <button key={v} type="button" aria-pressed={filtro.resultado === v}
+                  onClick={() => muda("resultado")({ target: { value: v } })}>{r}</button>
+              ))}
+            </div>
+            <label>Porta
+              <select value={filtro.porta} onChange={muda("porta")}>
+                <option value="">Todas</option>
+                {dispositivos.map((d) => <option key={d.id} value={d.id}>{nomePorta(dispositivos, locais, d.id)}</option>)}
+              </select>
+            </label>
+            <label>Departamento
+              <select value={filtro.dep} onChange={muda("dep")}>
+                <option value="">Todos</option>
+                {departamentos.map((d) => <option key={d.id} value={d.id}>{d.nome}</option>)}
+                <option value="sem">Sem departamento</option>
+              </select>
+            </label>
+            <label className="cresce">Pessoa
+              <input placeholder="Nome ou ID" value={filtro.busca} onChange={muda("busca")} />
+            </label>
+            {temFiltro && (
+              <button type="button" className="btn-link limpar"
+                onClick={() => { setFiltro({ resultado: "", porta: "", dep: "", busca: "" }); setMostrar(MOSTRAR); }}>
+                Limpar filtros
+              </button>
+            )}
+          </div>
+          {temFiltro && <p className="dep-contagem">{plural(filtrados.length, "passagem encontrada", "passagens encontradas")} hoje.</p>}
+          {carregando ? <Carregando /> : (
+            <>
+              <ListaEventos eventos={filtrados.slice(0, mostrar)} dispositivos={dispositivos} locais={locais} novos={novos} soHora
+                vazio={temFiltro ? "Nenhuma passagem hoje com esses filtros." : "Ninguém passou pelas portas hoje ainda. Cada passagem aparece aqui no momento em que acontece."} />
+              {filtrados.length > mostrar && (
+                <div className="centro">
+                  <button className="btn" onClick={() => setMostrar((m) => m + MOSTRAR)}>
+                    Mostrar mais ({filtrados.length - mostrar} restantes)
+                  </button>
+                </div>
+              )}
+            </>
+          )}
         </section>
 
         <aside className="folha portas-lado">

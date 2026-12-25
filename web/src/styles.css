@@ -309,3 +309,13 @@ label.check input { width: 17px; height: 17px; accent-color: var(--grafite); }
   .dep-lista { flex-direction: row; overflow-x: auto; border-top: 0; border-bottom: 2px solid var(--grafite); }
   .dep-lista button { border-bottom: 0; white-space: nowrap; }
 }
+
+/* Filtro de resultado em botões encostados */
+.segmentos { display: flex; align-self: flex-end; }
+.segmentos button {
+  font: inherit; font-weight: 600; padding: 8px 12px; border: 1px solid var(--grafite); background: #fff;
+  color: var(--grafite); cursor: pointer; margin-left: -1px;
+}
+.segmentos button:first-child { margin-left: 0; }
+.segmentos button[aria-pressed="true"] { background: var(--grafite); color: #fff; }
+.limpar { align-self: center; margin-top: 18px; }
