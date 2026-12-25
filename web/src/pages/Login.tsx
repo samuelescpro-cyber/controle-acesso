@@ -18,8 +18,10 @@ export function Login() {
 
   return (
     <div className="tela-cheia login-fundo">
+      <div>
+      <img className="login-logo" src="/logo-grupo-mc.png" alt="Grupo MC Empreendimentos e Participações" />
       <form className="login-cartao" onSubmit={entrar}>
-        <img src="/icone.svg" alt="" width={36} height={36} />
+        
         <h1>Controle de acesso</h1>
         <p className="sutil">Entre com seu usuário do painel</p>
         <label>E-mail
@@ -33,6 +35,7 @@ export function Login() {
           {enviando ? "Entrando..." : "Entrar"}
         </button>
       </form>
+      </div>
     </div>
   );
 }
