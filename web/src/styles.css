@@ -260,6 +260,29 @@ label.check input { width: 17px; height: 17px; accent-color: var(--grafite); }
 .carregando::after { content: "Carregando…"; }
 
 /* Movimento só em resposta a algo: linha nova no livro e modal abrindo */
+/* ---------- Chamada tocando (botão de ligar do facial) ---------- */
+.chamadas-tocando { position: fixed; top: 18px; right: 20px; z-index: 70; display: flex; flex-direction: column; gap: 10px; }
+.chamada {
+  width: 340px; background: var(--papel); border-top: 5px solid var(--sinal);
+  box-shadow: 0 14px 34px rgba(15, 29, 22, .28); animation: chegar .28s ease-out;
+}
+.chamada-foto { aspect-ratio: 4 / 3; background: var(--mc-escuro); display: grid; place-items: center; color: #c7d3cb; font-size: .9rem; }
+.chamada-foto img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.chamada-corpo { padding: 12px 16px 16px; }
+.chamada-corpo h2 { font-size: 1.6rem; line-height: 1.1; }
+.chamada-titulo { margin: 0 0 2px; display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--sinal-escuro); }
+.chamada-sinal { width: 9px; height: 9px; border-radius: 50%; background: var(--sinal); animation: chamar 1.2s ease-out infinite; }
+.chamada-acoes { display: flex; gap: 8px; margin-top: 12px; }
+.chamada-acoes .btn { flex: 1; justify-content: center; }
+.btn-abrir { background: var(--sinal); border-color: var(--sinal-escuro); color: #1f1405; font-weight: 700; }
+.btn-abrir:hover:not(:disabled) { background: var(--sinal-escuro); }
+.miniatura-chamada { padding: 0; border: 0; background: var(--mc-escuro); width: 64px; height: 48px; cursor: zoom-in; display: block; }
+.miniatura-chamada img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.foto-chamada-grande { width: 100%; display: block; }
+@keyframes chegar { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: none; } }
+@keyframes chamar { 0% { box-shadow: 0 0 0 0 rgba(238, 142, 34, .55); } 100% { box-shadow: 0 0 0 9px rgba(238, 142, 34, 0); } }
+@media (max-width: 640px) { .chamadas-tocando { left: 12px; right: 12px; } .chamada { width: auto; } }
+
 @keyframes anotado { from { background: var(--ambar-fundo); } to { background: transparent; } }
 @keyframes abrir { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {

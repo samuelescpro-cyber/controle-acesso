@@ -21,6 +21,10 @@ $config = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoing
     -RestartCount 9999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) `
     -MultipleInstances IgnoreNew
 
+# Libera o ramal da portaria (SIP, UDP 5060) para os faciais conseguirem ligar
+Remove-NetFirewallRule -DisplayName "Agente Controle de Acesso SIP" -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName "Agente Controle de Acesso SIP" -Direction Inbound -Protocol UDP -LocalPort 5060 -Action Allow | Out-Null
+
 Register-ScheduledTask -TaskName "Agente Controle de Acesso" -Action $acao -Trigger $gatilho `
     -Principal $conta -Settings $config -Force | Out-Null
 Start-ScheduledTask -TaskName "Agente Controle de Acesso"

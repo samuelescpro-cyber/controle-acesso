@@ -49,6 +49,25 @@ export const useAvisos = () => useContext(AvisoCtx);
 /* ---------- Foto da pessoa (link temporário do bucket privado) ---------- */
 const cacheFotos = new Map<string, { url: string; expira: number }>();
 
+/** Link temporário de uma foto do bucket privado. */
+export function useFotoUrl(caminho: string | null) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let vivo = true;
+    setUrl(null);
+    if (!caminho) return;
+    const c = cacheFotos.get(caminho);
+    if (c && c.expira > Date.now()) return setUrl(c.url);
+    supabase.storage.from("fotos").createSignedUrl(caminho, 3600).then(({ data }) => {
+      if (!data || !vivo) return;
+      cacheFotos.set(caminho, { url: data.signedUrl, expira: Date.now() + 3_300_000 });
+      setUrl(data.signedUrl);
+    });
+    return () => { vivo = false; };
+  }, [caminho]);
+  return url;
+}
+
 export function Avatar({ caminho, nome, tamanho = 40 }: { caminho: string | null; nome: string; tamanho?: number }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {

@@ -25,6 +25,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from datetime import date, datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
 
@@ -42,6 +43,7 @@ LISTA_A_CADA_S = 30 * 60
 RECUPERAR_A_CADA_S = 5 * 60       # busca no aparelho os acessos que não chegaram ao vivo
 RECUPERAR_PRIMEIRA_VEZ_S = 24 * 3600
 PORTA_TRAVA = 47831               # impede dois agentes rodando no mesmo computador          # relê a lista de usuários de cada aparelho     # confere de tempos em tempos se os rostos continuam no aparelho
+CHAMADA_TOCA_S = 60              # chamada do facial não atendida em 60 s vira "perdida"
 COMANDO_EXPIRA_S = 20             # comando de abrir porta mais velho que isso é descartado
 
 log = logging.getLogger("agente")
@@ -120,6 +122,10 @@ class Supabase:
         self._req("POST", f"/rest/v1/{tabela}", params={"on_conflict": conflito}, json=dados,
                   headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
 
+    def enviar_foto(self, caminho, dados):
+        self._req("POST", f"/storage/v1/object/fotos/{caminho}", data=dados, timeout=60,
+                  headers={"Content-Type": "image/jpeg", "x-upsert": "true"})
+
     def baixar_foto(self, caminho):
         return self._req("GET", f"/storage/v1/object/fotos/{caminho}", timeout=60).content
 
@@ -157,6 +163,13 @@ class Facial:
         if "error" in texto.lower():
             raise ErroAparelho(texto[:200])
         return texto
+
+    def foto_camera(self):
+        """Foto do momento, da câmera do aparelho (para mostrar quem está chamando)."""
+        r = self._chamar("GET", "snapshot.cgi", params={"channel": 1}, timeout=8)
+        if not r.content[:3] == b"\xff\xd8\xff":
+            raise ErroAparelho("o aparelho não devolveu uma foto")
+        return r.content
 
     def versao(self):
         texto = self._comando("GET", "magicBox.cgi?action=getSoftwareVersion", timeout=8)
@@ -399,6 +412,205 @@ def preparar_foto(bruto):
 
 
 # =====================================================================
+# Chamadas: o agente faz o papel de servidor SIP (ramal da portaria)
+# =====================================================================
+COMPACTOS = {"v": "via", "f": "from", "t": "to", "i": "call-id", "m": "contact", "l": "content-length"}
+
+
+class MensagemSip:
+    def __init__(self, bruto):
+        texto = bruto.decode("utf-8", "replace")
+        cabeca, _, self.corpo = texto.partition("\r\n\r\n")
+        linhas = cabeca.split("\r\n")
+        self.inicio = linhas[0]
+        self.cabecalhos = []          # [(nome_minusculo, valor)] na ordem
+        for l in linhas[1:]:
+            if ":" in l:
+                n, v = l.split(":", 1)
+                n = n.strip().lower()
+                self.cabecalhos.append((COMPACTOS.get(n, n), v.strip()))
+        partes = self.inicio.split(" ")
+        self.metodo = partes[0] if not self.inicio.startswith("SIP/") else None
+
+    def todos(self, nome):
+        return [v for n, v in self.cabecalhos if n == nome]
+
+    def um(self, nome, padrao=""):
+        v = self.todos(nome)
+        return v[0] if v else padrao
+
+
+class ServidorSip:
+    """Recebe o REGISTER e o INVITE dos faciais. Não atende a voz (etapa 1): a chamada toca no
+    painel, e o operador abre a porta ou recusa. A resposta final encerra o toque no aparelho."""
+
+    def __init__(self, agente, porta):
+        self.agente = agente
+        self.porta = porta
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("0.0.0.0", porta))
+        self.chamadas = {}            # call-id -> dados da chamada tocando
+        self.registrados = {}
+        self.trava = threading.Lock()
+
+    # ---------- respostas ----------
+    def responder(self, msg, endereco, codigo, texto, tag=None, extra=()):
+        linhas = [f"SIP/2.0 {codigo} {texto}"]
+        for v in msg.todos("via"):
+            linhas.append(f"Via: {v}")
+        linhas.append(f"From: {msg.um('from')}")
+        para = msg.um("to")
+        if tag and ";tag=" not in para:
+            para += f";tag={tag}"
+        linhas += [f"To: {para}", f"Call-ID: {msg.um('call-id')}", f"CSeq: {msg.um('cseq')}"]
+        linhas += list(extra)
+        linhas += ["Server: Agente Controle de Acesso", "Content-Length: 0", "", ""]
+        self.sock.sendto("\r\n".join(linhas).encode(), endereco)
+
+    def disp_do_endereco(self, endereco):
+        for disp, ap in self.agente.aparelhos.items():
+            if ap.ip.split("://")[-1].split(":")[0].split("/")[0] == endereco[0]:
+                return disp
+        return None
+
+    # ---------- laço principal ----------
+    def rodar(self):
+        threading.Thread(target=self.acompanhar, daemon=True).start()
+        log.info("Ramal da portaria ativo (SIP na porta %d)", self.porta)
+        while True:
+            try:
+                bruto, endereco = self.sock.recvfrom(65535)
+                if not bruto.strip():
+                    continue                      # keep-alive
+                self.tratar(MensagemSip(bruto), endereco)
+            except Exception as e:
+                log.warning("Erro no SIP: %s", e)
+
+    def tratar(self, msg, endereco):
+        m = msg.metodo
+        if m == "REGISTER":
+            disp = self.disp_do_endereco(endereco)
+            expira = msg.um("expires", "300")
+            contato = msg.um("contact")
+            extra = [f"Expires: {expira}"]
+            if contato:
+                extra.insert(0, f"Contact: {contato}" + ("" if "expires=" in contato.lower() else f";expires={expira}"))
+            self.responder(msg, endereco, 200, "OK", tag=uuid.uuid4().hex[:10], extra=extra)
+            if self.registrados.get(endereco[0]) is None:
+                nome = self.agente.nome_porta(disp) if disp else endereco[0]
+                log.info("Facial %s registrado no ramal da portaria", nome)
+            self.registrados[endereco[0]] = time.time()
+        elif m == "INVITE":
+            self.chegou_invite(msg, endereco)
+        elif m == "CANCEL":
+            self.responder(msg, endereco, 200, "OK")
+            with self.trava:
+                ch = self.chamadas.get(msg.um("call-id"))
+            if ch:
+                threading.Thread(target=self.finalizar, args=(ch, 487, "Request Terminated", "perdida"),
+                                 daemon=True).start()
+        elif m == "BYE":
+            self.responder(msg, endereco, 200, "OK")
+        elif m == "ACK":
+            with self.trava:
+                ch = self.chamadas.get(msg.um("call-id"))
+                if ch and ch.get("final"):
+                    ch["ack"] = True
+        elif m in ("OPTIONS", "INFO", "NOTIFY", "SUBSCRIBE", "MESSAGE"):
+            self.responder(msg, endereco, 200, "OK")
+
+    def chegou_invite(self, msg, endereco):
+        call_id = msg.um("call-id")
+        with self.trava:
+            ch = self.chamadas.get(call_id)
+            if ch:                                # retransmissão
+                if not ch.get("final"):
+                    self.responder(msg, endereco, 180, "Ringing", tag=ch["tag"])
+                return
+            disp = self.disp_do_endereco(endereco)
+            ch = {"id": str(uuid.uuid4()), "call_id": call_id, "invite": msg, "endereco": endereco,
+                  "tag": uuid.uuid4().hex[:10], "disp": disp, "inicio": time.time()}
+            self.chamadas[call_id] = ch
+        self.responder(msg, endereco, 100, "Trying")
+        self.responder(msg, endereco, 180, "Ringing", tag=ch["tag"])
+        if not disp:
+            log.warning("Chamada de %s, que não está no config.json; recusando", endereco[0])
+            threading.Thread(target=self.finalizar, args=(ch, 403, "Forbidden", None), daemon=True).start()
+            return
+        log.info("Chamada na porta %s", self.agente.nome_porta(disp))
+        threading.Thread(target=self.registrar_chamada, args=(ch,), daemon=True).start()
+
+    def registrar_chamada(self, ch):
+        sb = self.agente.sb
+        try:
+            sb.inserir("chamadas", {"id": ch["id"], "dispositivo_id": ch["disp"], "status": "tocando",
+                                    "sip_call_id": ch["call_id"][:200]})
+            ch["no_banco"] = True
+        except Exception as e:
+            log.warning("Não consegui avisar o painel da chamada: %s", e)
+            return
+        try:
+            foto = self.agente.aparelhos[ch["disp"]].foto_camera()
+            caminho = f"chamadas/{ch['id']}.jpg"
+            sb.enviar_foto(caminho, foto)
+            sb.atualizar("chamadas", {"id": f"eq.{ch['id']}"}, {"foto_path": caminho})
+        except Exception as e:
+            log.info("Chamada sem foto da câmera: %s", e)
+
+    def finalizar(self, ch, codigo, texto, status):
+        """Manda a resposta final do INVITE (encerra o toque) e grava o resultado."""
+        with self.trava:
+            if ch.get("final"):
+                return
+            ch["final"] = True
+        for espera in (0, 0.5, 1, 2, 4):             # repete até o aparelho confirmar (ACK)
+            time.sleep(espera)
+            if ch.get("ack"):
+                break
+            self.responder(ch["invite"], ch["endereco"], codigo, texto, tag=ch["tag"])
+        with self.trava:
+            self.chamadas.pop(ch["call_id"], None)
+        if ch.get("no_banco"):
+            try:
+                filtro, dados = {"id": f"eq.{ch['id']}"}, {"encerrada_em": agora_iso()}
+                if status:
+                    filtro["status"] = "eq.tocando"   # não sobrescreve quem já atendeu
+                    dados["status"] = status
+                self.agente.sb.atualizar("chamadas", filtro, dados)
+            except Exception as e:
+                log.warning("Não consegui gravar o fim da chamada: %s", e)
+
+    def acompanhar(self):
+        """Confere no painel se o operador abriu a porta ou recusou, e encerra o toque."""
+        while True:
+            time.sleep(1)
+            with self.trava:
+                ativas = [c for c in self.chamadas.values() if not c.get("final")]
+            if not ativas:
+                continue
+            for ch in ativas:
+                if time.time() - ch["inicio"] > CHAMADA_TOCA_S:
+                    threading.Thread(target=self.finalizar, args=(ch, 480, "Temporarily Unavailable",
+                                                                  "perdida"), daemon=True).start()
+            no_banco = [c for c in ativas if c.get("no_banco")]
+            if not no_banco:
+                continue
+            try:
+                linhas = self.agente.sb.listar("chamadas", {
+                    "select": "id,status", "id": "in.(" + ",".join(c["id"] for c in no_banco) + ")"})
+            except Exception:
+                continue
+            situacao = {l["id"]: l["status"] for l in linhas}
+            for ch in no_banco:
+                st = situacao.get(ch["id"])
+                if st and st != "tocando":
+                    log.info("Chamada na porta %s: %s pelo painel", self.agente.nome_porta(ch["disp"]), st)
+                    threading.Thread(target=self.finalizar, args=(ch, 603, "Decline", None),
+                                     daemon=True).start()
+
+
+# =====================================================================
 # Estado local: o que este agente já gravou em cada aparelho
 # =====================================================================
 class Estado:
@@ -465,6 +677,8 @@ class Estado:
 # =====================================================================
 class Agente:
     def __init__(self, cfg):
+        self.cfg = cfg
+        self.nomes_portas = {}
         self.sb = Supabase(cfg["supabase_url"], cfg["supabase_service_key"])
         self.intervalo = int(cfg.get("intervalo_sincronizacao", 30))
         self.aparelhos = {
@@ -828,6 +1042,25 @@ class Agente:
                         self.ultima_lista[disp] = time.time() - LISTA_A_CADA_S + 300  # tenta de novo em 5 min
             time.sleep(60)
 
+    def nome_porta(self, disp):
+        return self.nomes_portas.get(disp) or disp[:8]
+
+    def iniciar_sip(self):
+        sip = self.cfg.get("sip", {})
+        if sip is False or (isinstance(sip, dict) and sip.get("ativo") is False):
+            return
+        porta = int(sip.get("porta", 5060)) if isinstance(sip, dict) else 5060
+        try:
+            servidor = ServidorSip(self, porta)
+        except OSError as e:
+            log.warning("Não consegui abrir o ramal da portaria na porta %d: %s", porta, e)
+            return
+        try:
+            self.nomes_portas = {d["id"]: d["nome"] for d in self.sb.listar("dispositivos", {"select": "id,nome"})}
+        except Exception:
+            pass
+        threading.Thread(target=servidor.rodar, daemon=True).start()
+
     # ---------- início ----------
     def rodar(self):
         log.info("Agente iniciado com %d aparelho(s)", len(self.aparelhos))
@@ -837,6 +1070,7 @@ class Agente:
         threading.Thread(target=self.atender_comandos, daemon=True).start()
         threading.Thread(target=self.listas_sempre, daemon=True).start()
         threading.Thread(target=self.recuperar_sempre, daemon=True).start()
+        self.iniciar_sip()
         for disp, ap in self.aparelhos.items():
             threading.Thread(target=self.ouvir_eventos, args=(disp, ap), daemon=True).start()
         while True:

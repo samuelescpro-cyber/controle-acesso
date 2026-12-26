@@ -178,6 +178,22 @@ create table if not exists public.comandos (
 );
 create index if not exists comandos_pendentes_idx on public.comandos (status, criado_em);
 
+-- Chamadas do botão de ligar do facial (o agente é o ramal SIP da portaria)
+create table if not exists public.chamadas (
+  id uuid primary key default gen_random_uuid(),
+  dispositivo_id uuid references public.dispositivos (id) on delete set null,
+  status text not null default 'tocando'
+    check (status in ('tocando', 'aberta', 'recusada', 'perdida', 'atendida')),
+  iniciada_em timestamptz not null default now(),
+  encerrada_em timestamptz,
+  foto_path text,
+  atendida_por uuid references auth.users (id) on delete set null,
+  atendida_por_nome text,
+  sip_call_id text
+);
+create index if not exists chamadas_iniciada_idx on public.chamadas (iniciada_em desc);
+
+
 -- =====================================================================
 -- Segurança (RLS): só operadores logados enxergam e alteram dados.
 -- O agente local usa a chave service_role, que ignora o RLS.
@@ -186,7 +202,7 @@ do $$
 declare t text;
 begin
   foreach t in array array['perfis','locais','dispositivos','departamentos','horarios','pessoas','permissoes',
-                           'sincronizacao','eventos','comandos','usuarios_aparelho'] loop
+                           'sincronizacao','eventos','comandos','usuarios_aparelho','chamadas'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists operadores_tudo on public.%I', t);
     execute format('create policy operadores_tudo on public.%I for all to authenticated
@@ -208,7 +224,7 @@ create policy fotos_operadores on storage.objects for all to authenticated
 do $$
 declare t text;
 begin
-  foreach t in array array['eventos','dispositivos','comandos','sincronizacao'] loop
+  foreach t in array array['eventos','dispositivos','comandos','sincronizacao','chamadas'] loop
     if not exists (select 1 from pg_publication_tables
                    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
       execute format('alter publication supabase_realtime add table public.%I', t);

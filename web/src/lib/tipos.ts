@@ -97,3 +97,15 @@ export interface Comando {
   criado_em: string;
   executado_em: string | null;
 }
+
+export type StatusChamada = "tocando" | "aberta" | "recusada" | "perdida" | "atendida";
+export interface Chamada {
+  id: string;
+  dispositivo_id: string | null;
+  status: StatusChamada;
+  iniciada_em: string;
+  encerrada_em: string | null;
+  foto_path: string | null;
+  atendida_por: string | null;
+  atendida_por_nome: string | null;
+}

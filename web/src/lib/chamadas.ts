@@ -1,0 +1,48 @@
+import { supabase } from "./supabase";
+import type { Chamada, StatusChamada } from "./tipos";
+
+export const NOME_STATUS: Record<StatusChamada, string> = {
+  tocando: "Tocando", aberta: "Porta aberta", recusada: "Recusada", perdida: "Não atendida", atendida: "Atendida",
+};
+
+/** Abre a porta de quem está chamando e encerra o toque no aparelho. */
+export async function abrirPelaChamada(c: Chamada, usuario: string | undefined, nome: string) {
+  const { data, error } = await supabase.from("chamadas")
+    .update({ status: "aberta", atendida_por: usuario, atendida_por_nome: nome })
+    .eq("id", c.id).eq("status", "tocando").select();
+  if (error) throw error;
+  if (!data?.length) throw new Error("Essa chamada já foi encerrada.");
+  const r = await supabase.from("comandos").insert({
+    dispositivo_id: c.dispositivo_id, tipo: "abrir_porta", criado_por: usuario, criado_por_nome: nome,
+  });
+  if (r.error) throw r.error;
+}
+
+export async function recusarChamada(c: Chamada, usuario: string | undefined, nome: string) {
+  const { error } = await supabase.from("chamadas")
+    .update({ status: "recusada", atendida_por: usuario, atendida_por_nome: nome })
+    .eq("id", c.id).eq("status", "tocando");
+  if (error) throw error;
+}
+
+/** Toque curto de interfone, gerado no navegador (sem arquivo de áudio). */
+let audio: AudioContext | null = null;
+export function tocarCampainha() {
+  try {
+    audio ??= new AudioContext();
+    if (audio.state === "suspended") audio.resume();
+    const t = audio.currentTime;
+    for (const [inicio, freq] of [[0, 880], [0.18, 660], [0.6, 880], [0.78, 660]] as const) {
+      const osc = audio.createOscillator();
+      const vol = audio.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      vol.gain.setValueAtTime(0, t + inicio);
+      vol.gain.linearRampToValueAtTime(0.18, t + inicio + 0.02);
+      vol.gain.exponentialRampToValueAtTime(0.001, t + inicio + 0.16);
+      osc.connect(vol).connect(audio.destination);
+      osc.start(t + inicio);
+      osc.stop(t + inicio + 0.17);
+    }
+  } catch { /* navegador sem áudio: o aviso visual continua */ }
+}

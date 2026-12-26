@@ -11,6 +11,7 @@ import { Acessos } from "./pages/Acessos";
 import { Departamentos } from "./pages/Departamentos";
 import { Horarios } from "./pages/Horarios";
 import { UsuariosAparelho } from "./pages/UsuariosAparelho";
+import { Chamadas } from "./pages/Chamadas";
 
 function Rotas() {
   const { sessao, carregando } = useSessao();
@@ -22,6 +23,7 @@ function Rotas() {
         <Route index element={<Painel />} />
         <Route path="funcionarios" element={<Funcionarios />} />
         <Route path="portas" element={<Portas />} />
+        <Route path="chamadas" element={<Chamadas />} />
         <Route path="acessos" element={<Acessos />} />
         <Route path="departamentos" element={<Departamentos />} />
         <Route path="horarios" element={<Horarios />} />

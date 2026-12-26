@@ -1,6 +1,7 @@
 import { NavLink, Outlet } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { useSessao } from "./Sessao";
+import { ChamadaTocando } from "./ChamadaTocando";
 
 const MENU = [
   { para: "/", rotulo: "Hoje" },
@@ -9,6 +10,7 @@ const MENU = [
   { para: "/departamentos", rotulo: "Departamentos" },
   { para: "/horarios", rotulo: "Horários" },
   { para: "/usuarios-aparelho", rotulo: "Usuários do aparelho" },
+  { para: "/chamadas", rotulo: "Chamadas" },
   { para: "/portas", rotulo: "Portas" },
 ];
 
@@ -34,6 +36,7 @@ export function Layout() {
       <main className="conteudo">
         <Outlet />
       </main>
+      <ChamadaTocando />
     </div>
   );
 }
