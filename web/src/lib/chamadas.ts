@@ -1,6 +1,11 @@
 import { supabase } from "./supabase";
 import type { Chamada, StatusChamada } from "./tipos";
 
+export function nomeResultado(c: Chamada) {
+  if (c.status === "atendida") return c.porta_aberta ? "Atendida, porta aberta" : "Atendida";
+  return NOME_STATUS[c.status];
+}
+
 export const NOME_STATUS: Record<StatusChamada, string> = {
   tocando: "Tocando", aberta: "Porta aberta", recusada: "Recusada", perdida: "Não atendida", atendida: "Atendida",
 };

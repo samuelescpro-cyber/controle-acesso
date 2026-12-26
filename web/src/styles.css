@@ -263,7 +263,7 @@ label.check input { width: 17px; height: 17px; accent-color: var(--grafite); }
 /* ---------- Chamada tocando (botão de ligar do facial) ---------- */
 .chamadas-tocando { position: fixed; top: 18px; right: 20px; z-index: 70; display: flex; flex-direction: column; gap: 10px; }
 .chamada {
-  width: 340px; background: var(--papel); border-top: 5px solid var(--sinal);
+  width: 380px; background: var(--papel); border-top: 5px solid var(--sinal);
   box-shadow: 0 14px 34px rgba(15, 29, 22, .28); animation: chegar .28s ease-out;
 }
 .chamada-foto { aspect-ratio: 4 / 3; background: var(--mc-escuro); display: grid; place-items: center; color: #c7d3cb; font-size: .9rem; }
@@ -273,12 +273,24 @@ label.check input { width: 17px; height: 17px; accent-color: var(--grafite); }
 .chamada-titulo { margin: 0 0 2px; display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--sinal-escuro); }
 .chamada-sinal { width: 9px; height: 9px; border-radius: 50%; background: var(--sinal); animation: chamar 1.2s ease-out infinite; }
 .chamada-acoes { display: flex; gap: 8px; margin-top: 12px; }
-.chamada-acoes .btn { flex: 1; justify-content: center; }
+.chamada-acoes .btn { flex: 1; justify-content: center; white-space: nowrap; padding-left: 8px; padding-right: 8px; }
 .btn-abrir { background: var(--sinal); border-color: var(--sinal-escuro); color: #1f1405; font-weight: 700; }
 .btn-abrir:hover:not(:disabled) { background: var(--sinal-escuro); }
 .miniatura-chamada { padding: 0; border: 0; background: var(--mc-escuro); width: 64px; height: 48px; cursor: zoom-in; display: block; }
 .miniatura-chamada img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .foto-chamada-grande { width: 100%; display: block; }
+.conversa-fundo { z-index: 80; }
+.conversa { width: min(920px, 94vw); background: var(--papel); border-top: 5px solid var(--mc-verde); animation: abrir .2s ease-out; }
+.conversa-video { position: relative; aspect-ratio: 16 / 9; background: var(--mc-mais-escuro); }
+.conversa-video video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.conversa-estado { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; color: #d4ddd7; padding: 24px; text-align: center; }
+.conversa-estado.erro { color: #ffb4a8; }
+.conversa-barra { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 18px; flex-wrap: wrap; }
+.conversa-barra h2 { font-size: 1.5rem; }
+.conversa-barra p { margin: 2px 0 0; }
+.conversa-acoes { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn-desligar { background: var(--vermelho); border-color: var(--vermelho); color: #fff; }
+.btn-desligar:hover:not(:disabled) { background: #8f2018; }
 @keyframes chegar { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: none; } }
 @keyframes chamar { 0% { box-shadow: 0 0 0 0 rgba(238, 142, 34, .55); } 100% { box-shadow: 0 0 0 9px rgba(238, 142, 34, 0); } }
 @media (max-width: 640px) { .chamadas-tocando { left: 12px; right: 12px; } .chamada { width: auto; } }

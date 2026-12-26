@@ -108,4 +108,7 @@ export interface Chamada {
   foto_path: string | null;
   atendida_por: string | null;
   atendida_por_nome: string | null;
+  oferta_sdp?: string | null;
+  resposta_sdp?: string | null;
+  porta_aberta?: boolean;
 }

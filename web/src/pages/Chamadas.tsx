@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { supabase } from "../lib/supabase";
 import type { Chamada } from "../lib/tipos";
 import { nomePorta, usePortas } from "../lib/dados";
-import { NOME_STATUS } from "../lib/chamadas";
+import { nomeResultado } from "../lib/chamadas";
 import { dataHora } from "../lib/util";
 import { Carregando, Vazio, useFotoUrl } from "../components/Ui";
 
@@ -48,7 +48,7 @@ export function Chamadas() {
 
   const resumo = {
     total: lista.length,
-    abertas: lista.filter((c) => c.status === "aberta").length,
+    abertas: lista.filter((c) => c.status === "aberta" || c.porta_aberta).length,
     perdidas: lista.filter((c) => c.status === "perdida").length,
   };
 
@@ -84,8 +84,8 @@ export function Chamadas() {
                   <td><Miniatura c={c} ampliar={() => setAmpliada(c)} /></td>
                   <td>{nomePorta(dispositivos, locais, c.dispositivo_id)}</td>
                   <td>
-                    <span className={"carimbo " + (c.status === "aberta" ? "carimbo-ok" : c.status === "perdida" || c.status === "recusada" ? "carimbo-erro" : "")}>
-                      {NOME_STATUS[c.status]}
+                    <span className={"carimbo " + (c.status === "aberta" || c.porta_aberta ? "carimbo-ok" : c.status === "perdida" || c.status === "recusada" ? "carimbo-erro" : "")}>
+                      {nomeResultado(c)}
                     </span>
                   </td>
                   <td className="sutil">{c.atendida_por_nome ?? "—"}</td>

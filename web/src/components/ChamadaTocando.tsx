@@ -5,12 +5,14 @@ import { nomePorta, usePortas } from "../lib/dados";
 import { abrirPelaChamada, recusarChamada, tocarCampainha } from "../lib/chamadas";
 import { useSessao } from "./Sessao";
 import { useAvisos, useFotoUrl } from "./Ui";
+import { Conversa } from "./Conversa";
 
 const TOCA_MS = 65_000;
 
 /** Aviso que aparece em qualquer tela quando alguém aperta o botão de ligar do facial. */
 export function ChamadaTocando() {
   const [chamadas, setChamadas] = useState<Chamada[]>([]);
+  const [conversa, setConversa] = useState<Chamada | null>(null);
   const [, setRelogio] = useState(0);
   const { locais, dispositivos } = usePortas();
 
@@ -49,18 +51,24 @@ export function ChamadaTocando() {
     return () => { clearInterval(t); document.title = titulo; };
   }, [tocando]);
 
-  if (!tocando) return null;
   return (
-    <div className="chamadas-tocando" aria-live="assertive">
-      {ativas.map((c) => (
-        <CartaoChamada key={c.id} c={c} porta={nomePorta(dispositivos, locais, c.dispositivo_id)}
-          sair={() => setChamadas((l) => l.filter((x) => x.id !== c.id))} />
-      ))}
-    </div>
+    <>
+      {tocando && (
+        <div className="chamadas-tocando" aria-live="assertive">
+          {ativas.map((c) => (
+            <CartaoChamada key={c.id} c={c} porta={nomePorta(dispositivos, locais, c.dispositivo_id)}
+              atender={conversa ? undefined : () => { setConversa(c); setChamadas((l) => l.filter((x) => x.id !== c.id)); }}
+              sair={() => setChamadas((l) => l.filter((x) => x.id !== c.id))} />
+          ))}
+        </div>
+      )}
+      {conversa && <Conversa chamada={conversa} porta={nomePorta(dispositivos, locais, conversa.dispositivo_id)}
+        fechar={() => setConversa(null)} />}
+    </>
   );
 }
 
-function CartaoChamada({ c, porta, sair }: { c: Chamada; porta: string; sair: () => void }) {
+function CartaoChamada({ c, porta, sair, atender }: { c: Chamada; porta: string; sair: () => void; atender?: () => void }) {
   const { sessao, nome } = useSessao();
   const avisar = useAvisos();
   const foto = useFotoUrl(c.foto_path);
@@ -97,9 +105,8 @@ function CartaoChamada({ c, porta, sair }: { c: Chamada; porta: string; sair: ()
         <h2>{porta}</h2>
         <p className="sutil">Tocando há {segundos} s</p>
         <div className="chamada-acoes">
-          <button ref={botao} className="btn btn-abrir" disabled={enviando} onClick={() => agir("abrir")}>
-            Abrir porta
-          </button>
+          {atender && <button ref={botao} className="btn btn-primario" disabled={enviando} onClick={atender}>Atender</button>}
+          <button className="btn btn-abrir" disabled={enviando} onClick={() => agir("abrir")}>Abrir porta</button>
           <button className="btn" disabled={enviando} onClick={() => agir("recusar")}>Recusar</button>
         </div>
       </div>

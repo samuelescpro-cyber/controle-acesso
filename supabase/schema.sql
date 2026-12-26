@@ -189,7 +189,10 @@ create table if not exists public.chamadas (
   foto_path text,
   atendida_por uuid references auth.users (id) on delete set null,
   atendida_por_nome text,
-  sip_call_id text
+  sip_call_id text,
+  oferta_sdp text,                 -- pedido de conexão de vídeo do navegador
+  resposta_sdp text,               -- resposta do agente
+  porta_aberta boolean not null default false
 );
 create index if not exists chamadas_iniciada_idx on public.chamadas (iniciada_em desc);
 

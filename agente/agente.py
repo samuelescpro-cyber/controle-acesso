@@ -33,6 +33,23 @@ import requests
 from PIL import Image, ImageOps
 from requests.auth import HTTPDigestAuth
 
+# Vídeo e voz das chamadas (opcional: sem essas bibliotecas a chamada só toca no painel)
+try:
+    import asyncio
+    import fractions
+    import struct
+    from urllib.parse import quote
+
+    import av
+    import numpy as np
+    from aiortc import (MediaStreamTrack, RTCConfiguration, RTCIceServer, RTCPeerConnection,
+                        RTCSessionDescription, VideoStreamTrack)
+    from aiortc.contrib.media import MediaPlayer
+    from aiortc.mediastreams import MediaStreamError
+    TEM_VIDEO = True
+except ImportError:
+    TEM_VIDEO = False
+
 PASTA = os.path.dirname(os.path.abspath(__file__))
 ARQ_CONFIG = os.path.join(PASTA, "config.json")
 ARQ_ESTADO = os.path.join(PASTA, "estado.json")
@@ -440,6 +457,265 @@ class MensagemSip:
         return v[0] if v else padrao
 
 
+# ---------- vídeo e voz (atender a chamada pelo navegador) ----------
+def _tabelas_g711():
+    """Tabelas de conversão do áudio de telefone (G.711 μ-law e A-law) para PCM 16 bits."""
+    def dec_u(b):
+        u = ~b & 0xFF
+        s = (((u & 0x0F) << 3) + 0x84) << ((u >> 4) & 7)
+        return (0x84 - s) if u & 0x80 else (s - 0x84)
+
+    def dec_a(b):
+        a = b ^ 0x55
+        e, m = (a >> 4) & 7, a & 0x0F
+        s = ((m << 4) + 8) if e == 0 else (((m << 4) + 0x108) << (e - 1))
+        return s if a & 0x80 else -s
+
+    def enc_u(s):
+        sinal = 0x80 if s < 0 else 0
+        s = min(-s if s < 0 else s, 32635) + 0x84
+        e = max(0, (s >> 7).bit_length() - 1)
+        return ~(sinal | (e << 4) | ((s >> (e + 3)) & 0x0F)) & 0xFF
+
+    def enc_a(s):
+        sinal = 0x80 if s >= 0 else 0
+        s = min(-s - 1 if s < 0 else s, 32767)
+        if s >= 256:
+            e = min(7, (s >> 8).bit_length())
+            m = (s >> (e + 3)) & 0x0F
+        else:
+            e, m = 0, s >> 4
+        return (sinal | (e << 4) | m) ^ 0x55
+
+    faixa = range(-32768, 32768)
+    return {
+        0: (np.array([dec_u(b) for b in range(256)], np.int16), np.array([enc_u(x) for x in faixa], np.uint8)),
+        8: (np.array([dec_a(b) for b in range(256)], np.int16), np.array([enc_a(x) for x in faixa], np.uint8)),
+    }
+
+
+_G711 = None
+
+
+def g711():
+    global _G711
+    if _G711 is None:
+        _G711 = _tabelas_g711()
+    return _G711
+
+
+class AudioDoAparelho(MediaStreamTrack if TEM_VIDEO else object):
+    """Som do microfone do facial (chega por RTP) entregue ao navegador no ritmo certo."""
+    kind = "audio"
+
+    def __init__(self):
+        super().__init__()
+        self.fila = asyncio.Queue()
+        self.inicio = None
+        self.pts = 0
+
+    def colocar(self, amostras):
+        if self.fila.qsize() > 25:           # atraso acumulado: descarta o mais velho
+            self.fila.get_nowait()
+        self.fila.put_nowait(amostras)
+
+    async def recv(self):
+        if self.readyState != "live":
+            raise MediaStreamError
+        if self.inicio is None:
+            self.inicio = time.time()
+        espera = self.inicio + self.pts / 8000 - time.time()
+        if espera > 0:
+            await asyncio.sleep(espera)
+        try:
+            amostras = self.fila.get_nowait()
+        except asyncio.QueueEmpty:
+            amostras = np.zeros(160, np.int16)
+        quadro = av.AudioFrame.from_ndarray(amostras.reshape(1, -1), format="s16", layout="mono")
+        quadro.sample_rate = 8000
+        quadro.pts = self.pts
+        quadro.time_base = fractions.Fraction(1, 8000)
+        self.pts += amostras.shape[0]
+        return quadro
+
+
+class FotosDaCamera(VideoStreamTrack if TEM_VIDEO else object):
+    """Plano B do vídeo: fotos seguidas da câmera do aparelho (quando não há RTSP)."""
+
+    def __init__(self, aparelho):
+        super().__init__()
+        self.aparelho = aparelho
+        self.ultimo = None
+        self.pts = 0
+
+    async def recv(self):
+        await asyncio.sleep(0.25)
+        loop = asyncio.get_running_loop()
+        try:
+            dados = await loop.run_in_executor(None, self.aparelho.foto_camera)
+            img = Image.open(io.BytesIO(dados)).convert("RGB")
+            img.thumbnail((800, 800))
+            self.ultimo = av.VideoFrame.from_image(img)
+        except Exception:
+            pass
+        quadro = self.ultimo or av.VideoFrame.from_image(Image.new("RGB", (640, 480), (27, 49, 38)))
+        quadro = quadro.reformat(format="yuv420p")
+        quadro.pts = self.pts
+        quadro.time_base = fractions.Fraction(1, 90000)
+        self.pts += 22500
+        return quadro
+
+
+class Conversa:
+    """Uma chamada atendida: voz por RTP com o facial e WebRTC com o navegador."""
+
+    def __init__(self, ch, aparelho, cfg_aparelho):
+        self.ch = ch
+        self.aparelho = aparelho
+        self.cfg_aparelho = cfg_aparelho
+        self.pc = None
+        self.player = None
+        self.transporte = None
+        self.destino = None
+        self.pt = 0
+        self.seq = int.from_bytes(os.urandom(2), "big")
+        self.ts = int.from_bytes(os.urandom(4), "big")
+        self.ssrc = int.from_bytes(os.urandom(4), "big")
+        self.audio = AudioDoAparelho()
+
+    # -- RTP com o facial --
+    def recebido(self, dados, origem):
+        if len(dados) < 12 or dados[0] >> 6 != 2:
+            return
+        if (dados[1] & 0x7F) != self.pt:
+            return
+        inicio = 12 + 4 * (dados[0] & 0x0F)
+        if dados[0] & 0x10 and len(dados) >= inicio + 4:      # extensão
+            inicio += 4 + 4 * int.from_bytes(dados[inicio + 2:inicio + 4], "big")
+        carga = dados[inicio:]
+        if not carga:
+            return
+        self.destino = origem                                    # RTP simétrico
+        self.audio.colocar(g711()[self.pt][0][np.frombuffer(carga, np.uint8)])
+
+    def enviar_rtp(self, amostras):
+        if not self.transporte or not self.destino:
+            return
+        carga = g711()[self.pt][1][amostras.astype(np.int32) + 32768].tobytes()
+        cab = struct.pack("!BBHII", 0x80, self.pt, self.seq & 0xFFFF, self.ts & 0xFFFFFFFF, self.ssrc)
+        self.transporte.sendto(cab + carga, self.destino)
+        self.seq += 1
+        self.ts += len(amostras)
+
+    async def microfone_para_aparelho(self, trilha):
+        conversor = av.AudioResampler(format="s16", layout="mono", rate=8000)
+        sobra = np.zeros(0, np.int16)
+        while True:
+            try:
+                quadro = await trilha.recv()
+            except MediaStreamError:
+                return
+            for q in conversor.resample(quadro):
+                sobra = np.concatenate([sobra, q.to_ndarray().reshape(-1).astype(np.int16)])
+            while sobra.size >= 160:
+                self.enviar_rtp(sobra[:160])
+                sobra = sobra[160:]
+
+    def abrir_video(self):
+        """Câmera do facial por RTSP; se não der, fotos seguidas."""
+        url = self.cfg_aparelho.get("rtsp")
+        if not url:
+            host = self.aparelho.ip.split("://")[-1].split("/")[0].split(":")[0]
+            usuario, senha = self.aparelho.auth.username, self.aparelho.auth.password
+            url = f"rtsp://{quote(usuario, safe='')}:{quote(senha, safe='')}@{host}:554/cam/realmonitor?channel=1&subtype=1"
+        try:
+            player = MediaPlayer(url, format="rtsp", options={"rtsp_transport": "tcp", "timeout": "5000000"})
+            if player.video:
+                log.info("Vídeo da chamada pela câmera do aparelho (RTSP)")
+                return player, player.video
+        except Exception as e:
+            log.info("Sem RTSP no aparelho (%s); usando fotos da câmera", str(e)[:80])
+        return None, FotosDaCamera(self.aparelho)
+
+    async def iniciar(self, oferta_navegador, sdp_aparelho):
+        """Prepara o RTP e o WebRTC. Devolve (porta RTP local, SDP de resposta ao navegador)."""
+        loop = asyncio.get_running_loop()
+        conversa = self
+
+        class Rtp(asyncio.DatagramProtocol):
+            def datagram_received(self, dados, origem):
+                conversa.recebido(dados, origem)
+
+        ip_ap, porta_ap, codecs = ler_sdp_audio(sdp_aparelho)
+        self.pt = next((c for c in codecs if c in (0, 8)), 0)   # o preferido do facial
+        if ip_ap and porta_ap:
+            self.destino = (ip_ap, porta_ap)
+        self.transporte, _ = await loop.create_datagram_endpoint(Rtp, local_addr=("0.0.0.0", 0))
+        porta = self.transporte.get_extra_info("sockname")[1]
+
+        self.pc = RTCPeerConnection(RTCConfiguration([RTCIceServer("stun:stun.l.google.com:19302")]))
+
+        @self.pc.on("track")
+        def _trilha(trilha):
+            if trilha.kind == "audio":
+                asyncio.ensure_future(self.microfone_para_aparelho(trilha))
+
+        await self.pc.setRemoteDescription(RTCSessionDescription(oferta_navegador, "offer"))
+        self.pc.addTrack(self.audio)
+        self.player, video = await asyncio.wait_for(loop.run_in_executor(None, self.abrir_video), 12)
+        self.pc.addTrack(video)
+        await self.pc.setLocalDescription(await self.pc.createAnswer())
+        return porta, self.pc.localDescription.sdp
+
+    async def encerrar(self):
+        try:
+            self.audio.stop()
+            if self.player and self.player.video:
+                self.player.video.stop()
+            if self.pc:
+                await self.pc.close()
+        finally:
+            if self.transporte:
+                self.transporte.close()
+
+
+def ler_sdp_audio(sdp):
+    """IP, porta e codecs de áudio oferecidos pelo facial no INVITE."""
+    ip, porta, codecs, ip_midia = None, None, [], None
+    secao = None
+    for linha in (sdp or "").splitlines():
+        linha = linha.strip()
+        if linha.startswith("m="):
+            partes = linha[2:].split()
+            secao = partes[0]
+            if secao == "audio":
+                porta = int(partes[1])
+                codecs = [int(x) for x in partes[3:] if x.isdigit()]
+        elif linha.startswith("c=") and linha.split()[-1].count(".") == 3:
+            if secao is None:
+                ip = linha.split()[-1]
+            elif secao == "audio":
+                ip_midia = linha.split()[-1]
+    return ip_midia or ip, porta, codecs
+
+
+def video_do_sdp(sdp):
+    for linha in (sdp or "").splitlines():
+        if linha.startswith("m=video"):
+            partes = linha.split()
+            return partes[3] if len(partes) > 3 else "96"
+    return None
+
+
+def ip_local_para(destino):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect((destino, 9))
+        return s.getsockname()[0]
+    finally:
+        s.close()
+
+
 class ServidorSip:
     """Recebe o REGISTER e o INVITE dos faciais. Não atende a voz (etapa 1): a chamada toca no
     painel, e o operador abre a porta ou recusa. A resposta final encerra o toque no aparelho."""
@@ -450,12 +726,16 @@ class ServidorSip:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(("0.0.0.0", porta))
-        self.chamadas = {}            # call-id -> dados da chamada tocando
+        self.chamadas = {}            # call-id -> dados da chamada (tocando ou em conversa)
         self.registrados = {}
         self.trava = threading.Lock()
+        self.loop = None
+        if TEM_VIDEO:
+            self.loop = asyncio.new_event_loop()
+            threading.Thread(target=self.loop.run_forever, daemon=True).start()
 
     # ---------- respostas ----------
-    def responder(self, msg, endereco, codigo, texto, tag=None, extra=()):
+    def responder(self, msg, endereco, codigo, texto, tag=None, extra=(), corpo=""):
         linhas = [f"SIP/2.0 {codigo} {texto}"]
         for v in msg.todos("via"):
             linhas.append(f"Via: {v}")
@@ -465,8 +745,11 @@ class ServidorSip:
             para += f";tag={tag}"
         linhas += [f"To: {para}", f"Call-ID: {msg.um('call-id')}", f"CSeq: {msg.um('cseq')}"]
         linhas += list(extra)
-        linhas += ["Server: Agente Controle de Acesso", "Content-Length: 0", "", ""]
-        self.sock.sendto("\r\n".join(linhas).encode(), endereco)
+        if corpo:
+            linhas.append("Content-Type: application/sdp")
+        corpo_b = corpo.encode()
+        linhas += ["Server: Agente Controle de Acesso", f"Content-Length: {len(corpo_b)}", "", ""]
+        self.sock.sendto("\r\n".join(linhas).encode() + corpo_b, endereco)
 
     def disp_do_endereco(self, endereco):
         for disp, ap in self.agente.aparelhos.items():
@@ -512,10 +795,15 @@ class ServidorSip:
                                  daemon=True).start()
         elif m == "BYE":
             self.responder(msg, endereco, 200, "OK")
+            with self.trava:
+                ch = self.chamadas.get(msg.um("call-id"))
+            if ch and ch.get("conversa"):
+                log.info("Chamada na porta %s: o facial desligou", self.agente.nome_porta(ch["disp"]))
+                threading.Thread(target=self.fim_conversa, args=(ch, False), daemon=True).start()
         elif m == "ACK":
             with self.trava:
                 ch = self.chamadas.get(msg.um("call-id"))
-                if ch and ch.get("final"):
+                if ch:
                     ch["ack"] = True
         elif m in ("OPTIONS", "INFO", "NOTIFY", "SUBSCRIBE", "MESSAGE"):
             self.responder(msg, endereco, 200, "OK")
@@ -564,6 +852,7 @@ class ServidorSip:
             if ch.get("final"):
                 return
             ch["final"] = True
+            ch["ack"] = False
         for espera in (0, 0.5, 1, 2, 4):             # repete até o aparelho confirmar (ACK)
             time.sleep(espera)
             if ch.get("ack"):
@@ -582,32 +871,135 @@ class ServidorSip:
                 log.warning("Não consegui gravar o fim da chamada: %s", e)
 
     def acompanhar(self):
-        """Confere no painel se o operador abriu a porta ou recusou, e encerra o toque."""
+        """Confere no painel se o operador atendeu, abriu a porta, recusou ou desligou."""
         while True:
             time.sleep(1)
             with self.trava:
-                ativas = [c for c in self.chamadas.values() if not c.get("final")]
-            if not ativas:
-                continue
-            for ch in ativas:
+                tocando = [c for c in self.chamadas.values() if not c.get("final") and not c.get("atendendo")]
+                conversas = [c for c in self.chamadas.values() if c.get("conversa") and not c.get("fim")]
+            for ch in tocando:
                 if time.time() - ch["inicio"] > CHAMADA_TOCA_S:
                     threading.Thread(target=self.finalizar, args=(ch, 480, "Temporarily Unavailable",
                                                                   "perdida"), daemon=True).start()
-            no_banco = [c for c in ativas if c.get("no_banco")]
-            if not no_banco:
+            for ch in conversas:
+                if time.time() - ch["atendida_em"] > 15 * 60:          # limite de segurança
+                    threading.Thread(target=self.fim_conversa, args=(ch, True), daemon=True).start()
+            olhar = [c for c in tocando + conversas if c.get("no_banco")]
+            if not olhar:
                 continue
             try:
                 linhas = self.agente.sb.listar("chamadas", {
-                    "select": "id,status", "id": "in.(" + ",".join(c["id"] for c in no_banco) + ")"})
+                    "select": "id,status,oferta_sdp,encerrada_em",
+                    "id": "in.(" + ",".join(c["id"] for c in olhar) + ")"})
             except Exception:
                 continue
-            situacao = {l["id"]: l["status"] for l in linhas}
-            for ch in no_banco:
-                st = situacao.get(ch["id"])
-                if st and st != "tocando":
-                    log.info("Chamada na porta %s: %s pelo painel", self.agente.nome_porta(ch["disp"]), st)
+            situacao = {l["id"]: l for l in linhas}
+            for ch in olhar:
+                l = situacao.get(ch["id"])
+                if not l:
+                    continue
+                if ch.get("conversa"):
+                    if l.get("encerrada_em"):
+                        log.info("Chamada na porta %s: desligada pelo painel", self.agente.nome_porta(ch["disp"]))
+                        threading.Thread(target=self.fim_conversa, args=(ch, True), daemon=True).start()
+                elif l["status"] == "atendida" and l.get("oferta_sdp") and not ch.get("atendendo"):
+                    ch["atendendo"] = True
+                    if self.loop:
+                        asyncio.run_coroutine_threadsafe(self.atender(ch, l["oferta_sdp"]), self.loop)
+                    else:
+                        self.sem_video(ch)
+                elif l["status"] not in ("tocando", "atendida"):
+                    log.info("Chamada na porta %s: %s pelo painel", self.agente.nome_porta(ch["disp"]), l["status"])
                     threading.Thread(target=self.finalizar, args=(ch, 603, "Decline", None),
                                      daemon=True).start()
+
+    # ---------- conversa com vídeo ----------
+    def sem_video(self, ch):
+        log.warning("Para atender com vídeo, instale as bibliotecas: rode o instalar.bat de novo")
+        try:
+            self.agente.sb.atualizar("chamadas", {"id": f"eq.{ch['id']}"}, {
+                "resposta_sdp": "erro: o agente ainda não tem o módulo de vídeo. Rode o instalar.bat de novo."})
+        except Exception:
+            pass
+        threading.Thread(target=self.finalizar, args=(ch, 603, "Decline", None), daemon=True).start()
+
+    async def atender(self, ch, oferta):
+        disp = ch["disp"]
+        nome = self.agente.nome_porta(disp)
+        loop = asyncio.get_running_loop()
+        cfg_ap = next((a for a in self.agente.cfg["aparelhos"] if a["dispositivo_id"] == disp), {})
+        conversa = Conversa(ch, self.agente.aparelhos[disp], cfg_ap)
+        try:
+            porta_rtp, sdp_navegador = await conversa.iniciar(oferta, ch["invite"].corpo)
+        except Exception as e:
+            log.warning("Não consegui atender a chamada na porta %s: %s", nome, e)
+            await conversa.encerrar()
+            await loop.run_in_executor(None, lambda: self.agente.sb.atualizar(
+                "chamadas", {"id": f"eq.{ch['id']}"}, {"resposta_sdp": f"erro: {e}"}))
+            threading.Thread(target=self.finalizar, args=(ch, 603, "Decline", None), daemon=True).start()
+            return
+        if ch.get("final"):                       # o facial desistiu enquanto preparávamos
+            await conversa.encerrar()
+            return
+        # Atende o facial (200 OK com o nosso áudio) e devolve a resposta ao navegador
+        ip = ip_local_para(ch["endereco"][0])
+        video_pt = video_do_sdp(ch["invite"].corpo)
+        codec = "PCMU" if conversa.pt == 0 else "PCMA"
+        sdp = "\r\n".join([
+            "v=0", f"o=agente {int(time.time())} 1 IN IP4 {ip}", "s=Portaria", f"c=IN IP4 {ip}", "t=0 0",
+            f"m=audio {porta_rtp} RTP/AVP {conversa.pt}", f"a=rtpmap:{conversa.pt} {codec}/8000",
+            "a=ptime:20", "a=sendrecv"] + ([f"m=video 0 RTP/AVP {video_pt}"] if video_pt else []) + [""])
+        with self.trava:
+            ch["conversa"] = conversa
+            ch["final"] = True
+            ch["ack"] = False
+            ch["atendida_em"] = time.time()
+            ch["ip_local"] = ip
+        threading.Thread(target=self.enviar_ok, args=(ch, sdp), daemon=True).start()
+        await loop.run_in_executor(None, lambda: self.agente.sb.atualizar(
+            "chamadas", {"id": f"eq.{ch['id']}"}, {"resposta_sdp": sdp_navegador}))
+        log.info("Chamada na porta %s atendida pelo painel (codec %s)", nome, codec)
+
+    def enviar_ok(self, ch, sdp):
+        contato = [f"Contact: <sip:888888@{ch['ip_local']}:{self.porta}>"]
+        for espera in (0, 0.5, 1, 2, 4):
+            time.sleep(espera)
+            if ch.get("ack") or ch.get("fim"):
+                return
+            self.responder(ch["invite"], ch["endereco"], 200, "OK", tag=ch["tag"], extra=contato, corpo=sdp)
+
+    def enviar_bye(self, ch):
+        inv = ch["invite"]
+        alvo = re.search(r"<([^>]+)>", inv.um("contact")) or re.search(r"(sip:[^;>\s]+)", inv.um("contact"))
+        uri = alvo.group(1) if alvo else f"sip:{ch['endereco'][0]}:{ch['endereco'][1]}"
+        de = inv.um("to") + ("" if ";tag=" in inv.um("to") else f";tag={ch['tag']}")
+        linhas = [f"BYE {uri} SIP/2.0",
+                  f"Via: SIP/2.0/UDP {ch.get('ip_local', '0.0.0.0')}:{self.porta};branch=z9hG4bK{uuid.uuid4().hex[:12]};rport",
+                  "Max-Forwards: 70", f"From: {de}", f"To: {inv.um('from')}", f"Call-ID: {inv.um('call-id')}",
+                  "CSeq: 1 BYE", "Content-Length: 0", "", ""]
+        for _ in range(2):
+            self.sock.sendto("\r\n".join(linhas).encode(), ch["endereco"])
+            time.sleep(0.3)
+
+    def fim_conversa(self, ch, desligar_aparelho):
+        with self.trava:
+            if ch.get("fim"):
+                return
+            ch["fim"] = True
+            self.chamadas.pop(ch["call_id"], None)
+        if desligar_aparelho:
+            self.enviar_bye(ch)
+        conversa = ch.get("conversa")
+        if conversa and self.loop:
+            try:
+                asyncio.run_coroutine_threadsafe(conversa.encerrar(), self.loop).result(10)
+            except Exception as e:
+                log.debug("Erro ao encerrar a conversa: %s", e)
+        try:
+            self.agente.sb.atualizar("chamadas", {"id": f"eq.{ch['id']}", "encerrada_em": "is.null"},
+                                     {"encerrada_em": agora_iso()})
+        except Exception as e:
+            log.warning("Não consegui gravar o fim da chamada: %s", e)
 
 
 # =====================================================================
