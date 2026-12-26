@@ -76,3 +76,20 @@ export function fecharNotificacao(id: string) {
   notificacoes.get(id)?.close();
   notificacoes.delete(id);
 }
+
+/** Teste: mostra uma notificação depois de alguns segundos (dá tempo de ir para outro programa). */
+export async function testarNotificacao(segundos = 5): Promise<string> {
+  if (!podeNotificar()) return "Este navegador não mostra notificações.";
+  let permissao = Notification.permission;
+  if (permissao === "default") permissao = await Notification.requestPermission();
+  if (permissao !== "granted") return "As notificações estão bloqueadas para o painel no Chrome.";
+  setTimeout(() => {
+    const n = new Notification("Teste: chamada na porta", {
+      body: "Se você está vendo isto, as chamadas vão aparecer por cima dos outros programas.",
+      icon: "/favicon-180.png?v=4",
+      requireInteraction: true,
+    });
+    n.onclick = () => { window.focus(); n.close(); };
+  }, segundos * 1000);
+  return `Agora clique em outro programa. A notificação aparece em ${segundos} segundos.`;
+}

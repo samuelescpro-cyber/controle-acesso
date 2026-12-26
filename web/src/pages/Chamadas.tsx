@@ -2,9 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { supabase } from "../lib/supabase";
 import type { Chamada } from "../lib/tipos";
 import { nomePorta, usePortas } from "../lib/dados";
-import { nomeResultado } from "../lib/chamadas";
+import { nomeResultado, testarNotificacao } from "../lib/chamadas";
 import { dataHora } from "../lib/util";
-import { Carregando, Vazio, useFotoUrl } from "../components/Ui";
+import { Carregando, Vazio, useAvisos, useFotoUrl } from "../components/Ui";
 
 const hojeISO = () => new Date().toLocaleDateString("sv-SE");
 
@@ -16,6 +16,7 @@ export function Chamadas() {
   const [lista, setLista] = useState<Chamada[]>([]);
   const [carregando, setCarregando] = useState(true);
   const [ampliada, setAmpliada] = useState<Chamada | null>(null);
+  const avisar = useAvisos();
 
   const buscar = useCallback(async () => {
     setCarregando(true);
@@ -56,6 +57,9 @@ export function Chamadas() {
     <>
       <div className="topo">
         <h1>Chamadas</h1>
+        <div className="acoes">
+          <button className="btn" onClick={async () => avisar(await testarNotificacao())}>Testar notificação</button>
+        </div>
       </div>
       <p className="resumo">
         {resumo.total === 0 ? "Nenhuma chamada no período." :
