@@ -51,3 +51,28 @@ export function tocarCampainha() {
     }
   } catch { /* navegador sem áudio: o aviso visual continua */ }
 }
+
+/* ---------- Notificação do Windows (aparece por cima de qualquer programa) ---------- */
+const notificacoes = new Map<string, Notification>();
+
+export const podeNotificar = () => typeof Notification !== "undefined";
+
+export function notificarChamada(c: Chamada, porta: string) {
+  if (!podeNotificar() || Notification.permission !== "granted") return;
+  if (document.visibilityState === "visible" && document.hasFocus()) return; // já está vendo o aviso
+  try {
+    const n = new Notification(`Chamada na porta ${porta}`, {
+      body: "Clique para ver quem é e atender.",
+      icon: "/favicon-180.png?v=4",
+      tag: c.id,
+      requireInteraction: true,       // fica na tela até alguém clicar
+    });
+    n.onclick = () => { window.focus(); n.close(); };
+    notificacoes.set(c.id, n);
+  } catch { /* navegador sem suporte */ }
+}
+
+export function fecharNotificacao(id: string) {
+  notificacoes.get(id)?.close();
+  notificacoes.delete(id);
+}

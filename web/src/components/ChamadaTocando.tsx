@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
 import type { Chamada } from "../lib/tipos";
 import { nomePorta, usePortas } from "../lib/dados";
-import { abrirPelaChamada, recusarChamada, tocarCampainha } from "../lib/chamadas";
+import { abrirPelaChamada, fecharNotificacao, notificarChamada, podeNotificar, recusarChamada, tocarCampainha } from "../lib/chamadas";
 import { useSessao } from "./Sessao";
 import { useAvisos, useFotoUrl } from "./Ui";
 import { Conversa } from "./Conversa";
@@ -16,6 +16,9 @@ export function ChamadaTocando() {
   const [, setRelogio] = useState(0);
   const { locais, dispositivos } = usePortas();
 
+  const portasRef = useRef({ locais, dispositivos });
+  portasRef.current = { locais, dispositivos };
+
   useEffect(() => {
     const desde = new Date(Date.now() - TOCA_MS).toISOString();
     supabase.from("chamadas").select("*").eq("status", "tocando").gte("iniciada_em", desde)
@@ -28,7 +31,12 @@ export function ChamadaTocando() {
           const sem = lista.filter((x) => x.id !== c.id);
           return c.status === "tocando" ? [...sem, c] : sem;
         });
-        if (p.eventType === "INSERT" && c.status === "tocando") tocarCampainha();
+        if (p.eventType === "INSERT" && c.status === "tocando") {
+          tocarCampainha();
+          const { locais: l, dispositivos: d } = portasRef.current;
+          notificarChamada(c, nomePorta(d, l, c.dispositivo_id));
+        }
+        if (c.status !== "tocando") fecharNotificacao(c.id);
       })
       .subscribe();
     return () => { supabase.removeChannel(canal); };
@@ -53,12 +61,13 @@ export function ChamadaTocando() {
 
   return (
     <>
+      <PedirNotificacao />
       {tocando && (
         <div className="chamadas-tocando" aria-live="assertive">
           {ativas.map((c) => (
             <CartaoChamada key={c.id} c={c} porta={nomePorta(dispositivos, locais, c.dispositivo_id)}
-              atender={conversa ? undefined : () => { setConversa(c); setChamadas((l) => l.filter((x) => x.id !== c.id)); }}
-              sair={() => setChamadas((l) => l.filter((x) => x.id !== c.id))} />
+              atender={conversa ? undefined : () => { fecharNotificacao(c.id); setConversa(c); setChamadas((l) => l.filter((x) => x.id !== c.id)); }}
+              sair={() => { fecharNotificacao(c.id); setChamadas((l) => l.filter((x) => x.id !== c.id)); }} />
           ))}
         </div>
       )}
@@ -111,5 +120,24 @@ function CartaoChamada({ c, porta, sair, atender }: { c: Chamada; porta: string;
         </div>
       </div>
     </section>
+  );
+}
+
+/** Faixa discreta pedindo para liberar as notificações (só aparece até a pessoa decidir). */
+function PedirNotificacao() {
+  const [estado, setEstado] = useState(() => (podeNotificar() ? Notification.permission : "denied"));
+  const [fechado, setFechado] = useState(() => {
+    try { return localStorage.getItem("aviso-notificacao") === "fechado"; } catch { return false; }
+  });
+  if (estado !== "default" || fechado) return null;
+  return (
+    <div className="pedir-notificacao" role="region" aria-label="Avisos de chamada">
+      <p>Para a chamada do facial aparecer mesmo quando você estiver em outro programa, ative as notificações.</p>
+      <button className="btn btn-primario" onClick={async () => setEstado(await Notification.requestPermission())}>Ativar</button>
+      <button className="btn-link" onClick={() => {
+        setFechado(true);
+        try { localStorage.setItem("aviso-notificacao", "fechado"); } catch { /* sem armazenamento */ }
+      }}>Agora não</button>
+    </div>
   );
 }
