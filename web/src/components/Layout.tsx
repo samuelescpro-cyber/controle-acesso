@@ -18,7 +18,7 @@ export function Layout() {
     <div className="app">
       <aside className="lateral">
         <span className="marca">
-          <img src="/logo-grupo-mc.png" alt="Grupo MC" />
+          <img src="/logo-grupo-mc.png?v=2" alt="Grupo MC" />
           Controle de acesso
         </span>
         <nav aria-label="Seções">

@@ -19,7 +19,7 @@ export function Login() {
   return (
     <div className="tela-cheia login-fundo">
       <div>
-      <img className="login-logo" src="/logo-grupo-mc.png" alt="Grupo MC Empreendimentos e Participações" />
+      <img className="login-logo" src="/logo-grupo-mc.png?v=2" alt="Grupo MC Empreendimentos e Participações" />
       <form className="login-cartao" onSubmit={entrar}>
         
         <h1>Controle de acesso</h1>
