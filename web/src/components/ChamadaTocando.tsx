@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
 import type { Chamada } from "../lib/tipos";
 import { nomePorta, usePortas } from "../lib/dados";
-import { abrirPelaChamada, fecharNotificacao, notificarChamada, podeNotificar, recusarChamada, tocarCampainha } from "../lib/chamadas";
+import { abrirPelaChamada, fecharNotificacao, notificarChamada, podeNotificar, prepararNotificacoes, recusarChamada, tocarCampainha } from "../lib/chamadas";
 import { useSessao } from "./Sessao";
 import { useAvisos, useFotoUrl } from "./Ui";
 import { Conversa } from "./Conversa";
@@ -37,9 +37,53 @@ export function ChamadaTocando() {
           notificarChamada(c, nomePorta(d, l, c.dispositivo_id));
         }
         if (c.status !== "tocando") fecharNotificacao(c.id);
+        if (p.eventType === "UPDATE" && c.status === "tocando" && c.foto_path) {   // chegou a foto: completa a notificação
+          const { locais: l, dispositivos: d } = portasRef.current;
+          supabase.storage.from("fotos").createSignedUrl(c.foto_path, 600)
+            .then(({ data }) => data && notificarChamada(c, nomePorta(d, l, c.dispositivo_id), data.signedUrl));
+        }
       })
       .subscribe();
     return () => { supabase.removeChannel(canal); };
+  }, []);
+
+  // Botões da notificação do Windows (Atender / Abrir porta / clique no aviso)
+  const { sessao, nome } = useSessao();
+  const avisar = useAvisos();
+  const acaoRef = useRef<(acao: string, id: string) => void>(() => {});
+  acaoRef.current = async (acao, id) => {
+    if (id === "teste") return avisar(acao === "ver" ? "Teste ok: o painel veio para a frente." : `Teste ok: botão "${acao === "atender" ? "Atender" : "Abrir porta"}" funcionando.`);
+    let c = chamadas.find((x) => x.id === id);
+    if (!c) {
+      const { data } = await supabase.from("chamadas").select("*").eq("id", id).single();
+      c = data as Chamada | undefined;
+    }
+    if (!c || c.status !== "tocando") return avisar("Essa chamada já foi encerrada.", "erro");
+    const { locais: l, dispositivos: d } = portasRef.current;
+    if (acao === "atender") {
+      fecharNotificacao(id);
+      setChamadas((lista) => lista.filter((x) => x.id !== id));
+      setConversa(c);
+    } else if (acao === "abrir") {
+      try {
+        await abrirPelaChamada(c, sessao?.user.id, nome);
+        avisar(`Abrindo a porta ${nomePorta(d, l, c.dispositivo_id)}.`);
+        setChamadas((lista) => lista.filter((x) => x.id !== id));
+      } catch (e) { avisar((e as Error).message, "erro"); }
+    }
+  };
+  useEffect(() => {
+    prepararNotificacoes();
+    const ouvir = (e: MessageEvent) => {
+      if (e.data?.tipo === "chamada" && e.data.id) acaoRef.current(e.data.acao, e.data.id);
+    };
+    navigator.serviceWorker?.addEventListener("message", ouvir);
+    const q = new URLSearchParams(location.search);       // painel aberto pela notificação
+    if (q.get("chamada")) {
+      acaoRef.current(q.get("acao") ?? "ver", q.get("chamada")!);
+      history.replaceState(null, "", location.pathname);
+    }
+    return () => navigator.serviceWorker?.removeEventListener("message", ouvir);
   }, []);
 
   const ativas = chamadas.filter((c) => Date.now() - new Date(c.iniciada_em).getTime() < TOCA_MS);

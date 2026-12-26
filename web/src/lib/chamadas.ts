@@ -53,28 +53,53 @@ export function tocarCampainha() {
 }
 
 /* ---------- Notificação do Windows (aparece por cima de qualquer programa) ---------- */
-const notificacoes = new Map<string, Notification>();
-
 export const podeNotificar = () => typeof Notification !== "undefined";
+let registro: ServiceWorkerRegistration | null = null;
 
-export function notificarChamada(c: Chamada, porta: string) {
-  if (!podeNotificar() || Notification.permission !== "granted") return;
-  if (document.visibilityState === "visible" && document.hasFocus()) return; // já está vendo o aviso
+/** Registra o service worker que faz os botões da notificação funcionarem. */
+export async function prepararNotificacoes() {
+  if (!("serviceWorker" in navigator)) return;
   try {
-    const n = new Notification(`Chamada na porta ${porta}`, {
-      body: "Clique para ver quem é e atender.",
-      icon: "/favicon-180.png?v=4",
-      tag: c.id,
-      requireInteraction: true,       // fica na tela até alguém clicar
-    });
-    n.onclick = () => { window.focus(); n.close(); };
-    notificacoes.set(c.id, n);
+    registro = await navigator.serviceWorker.register("/sw.js");
+    registro.update();
+  } catch { /* sem service worker: a notificação simples continua funcionando */ }
+}
+
+const mostradas = new Set<string>();
+
+/** Notificação com a foto de quem está na porta e os botões Atender e Abrir porta. */
+export async function notificarChamada(c: Chamada, porta: string, fotoUrl?: string | null) {
+  if (!podeNotificar() || Notification.permission !== "granted") return;
+  if (!fotoUrl && document.visibilityState === "visible" && document.hasFocus()) return; // já está vendo o aviso
+  if (fotoUrl && !mostradas.has(c.id)) return;          // só completa com a foto a que já apareceu
+  const titulo = `Chamada na porta ${porta}`;
+  const opcoes: NotificationOptions & { image?: string; actions?: { action: string; title: string }[]; renotify?: boolean } = {
+    body: "Alguém está chamando no facial.",
+    icon: "/favicon-180.png?v=4",
+    tag: c.id,
+    requireInteraction: true,      // fica na tela até alguém clicar
+    renotify: false,
+    data: { id: c.id },
+  };
+  if (fotoUrl) opcoes.image = fotoUrl;
+  try {
+    if (registro) {
+      opcoes.actions = [{ action: "atender", title: "Atender" }, { action: "abrir", title: "Abrir porta" }];
+      await registro.showNotification(titulo, opcoes);
+    } else {
+      const n = new Notification(titulo, opcoes);
+      n.onclick = () => { window.focus(); n.close(); };
+    }
+    mostradas.add(c.id);
   } catch { /* navegador sem suporte */ }
 }
 
-export function fecharNotificacao(id: string) {
-  notificacoes.get(id)?.close();
-  notificacoes.delete(id);
+export async function fecharNotificacao(id: string) {
+  mostradas.delete(id);
+  try {
+    const lista = registro ? await registro.getNotifications({ tag: id }) : [];
+    lista.forEach((n) => n.close());
+  } catch { /* nada a fechar */ }
 }
 
 /** Teste: mostra uma notificação depois de alguns segundos (dá tempo de ir para outro programa). */
@@ -84,12 +109,17 @@ export async function testarNotificacao(segundos = 5): Promise<string> {
   if (permissao === "default") permissao = await Notification.requestPermission();
   if (permissao !== "granted") return "As notificações estão bloqueadas para o painel no Chrome.";
   setTimeout(() => {
-    const n = new Notification("Teste: chamada na porta", {
-      body: "Se você está vendo isto, as chamadas vão aparecer por cima dos outros programas.",
+    const opcoes = {
+      body: "Assim vai aparecer quando alguém chamar no facial.",
       icon: "/favicon-180.png?v=4",
+      image: "/logo-grupo-mc-impressao.png",
+      tag: "teste",
       requireInteraction: true,
-    });
-    n.onclick = () => { window.focus(); n.close(); };
+      data: { id: "teste" },
+      actions: [{ action: "atender", title: "Atender" }, { action: "abrir", title: "Abrir porta" }],
+    };
+    if (registro) registro.showNotification("Teste: chamada na porta", opcoes);
+    else new Notification("Teste: chamada na porta", opcoes).onclick = () => window.focus();
   }, segundos * 1000);
   return `Agora clique em outro programa. A notificação aparece em ${segundos} segundos.`;
 }

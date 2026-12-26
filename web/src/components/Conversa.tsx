@@ -18,6 +18,7 @@ export function Conversa({ chamada, porta, fechar }: { chamada: Chamada; porta: 
   const [mensagem, setMensagem] = useState("Conectando com o aparelho…");
   const [mudo, setMudo] = useState(false);
   const [semMic, setSemMic] = useState(false);
+  const [somBloqueado, setSomBloqueado] = useState(false);
   const [portaAberta, setPortaAberta] = useState(false);
   const [inicio, setInicio] = useState<number | null>(null);
   const [, setRelogio] = useState(0);
@@ -40,7 +41,14 @@ export function Conversa({ chamada, porta, fechar }: { chamada: Chamada; porta: 
       const remoto = new MediaStream();
       pc.ontrack = (e) => {
         remoto.addTrack(e.track);
-        if (video.current) video.current.srcObject = remoto;
+        const v = video.current;
+        if (!v) return;
+        v.srcObject = remoto;
+        v.play().catch(() => {           // navegador bloqueou o som sem clique: toca mudo e pede um clique
+          v.muted = true;
+          v.play().catch(() => {});
+          if (vivo) setSomBloqueado(true);
+        });
       };
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === "connected" && vivo) {
@@ -159,6 +167,12 @@ export function Conversa({ chamada, porta, fechar }: { chamada: Chamada; porta: 
       <section className="conversa" role="dialog" aria-label={`Conversa com a porta ${porta}`}>
         <div className="conversa-video">
           <video ref={video} autoPlay playsInline />
+          {somBloqueado && estado === "conversando" && (
+            <button className="btn btn-primario conversa-som" onClick={() => {
+              if (video.current) { video.current.muted = false; video.current.play(); }
+              setSomBloqueado(false);
+            }}>Clique para ouvir o visitante</button>
+          )}
           {estado !== "conversando" && <p className={"conversa-estado" + (estado === "erro" ? " erro" : "")}>{mensagem}</p>}
         </div>
         <div className="conversa-barra">
